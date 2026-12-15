@@ -48,9 +48,6 @@ html.no-scroll, html.no-scroll body { overflow: hidden; }
 .cap-tr[lang="zh-Hant"], .cap-tr[lang="zh"], .cap-tr[lang="yue"], .cap-tr[lang="ko"] { font-family: var(--font-jp), system-ui, sans-serif; }
 .cap-tr.pending { color: var(--screen-muted); }
 .cap-tr.pending:empty { display: none; }
-/* While listening: the words being said now, before Chrome finishes the line. */
-.cap .cap-heard { font: 500 calc(1rem * var(--cap-size))/1.5 var(--font-jp); color: var(--screen-muted); margin-top: 2px; }
-.cap .cap-heard::after { content: "…"; }
 
 /* On the video: the lines sit near the bottom of the picture, above the player's own controls. */
 .stage.over .cap {
@@ -146,6 +143,12 @@ html.no-scroll, html.no-scroll body { overflow: hidden; }
 .cue-tr { font-size: 0.9375rem; line-height: 1.45; color: var(--ink); margin-top: 1px; overflow-wrap: anywhere; }
 .cue-tr .tag { font: 700 0.625rem/1 var(--font-ui); letter-spacing: 0.04em; color: var(--ink-2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; margin-right: 6px; vertical-align: 0.15em; }
 .cue-tr.pending { color: var(--ink-2); }
+/* While listening: the words being said now, as the last row. */
+.cue.live-row { cursor: default; }
+.cue .live-now { align-self: start; padding-top: 8px; font: 600 0.75rem/1 var(--font-ui); color: var(--accent); min-width: 3.2em; white-space: nowrap; }
+.cue .live-now::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 0.05em; animation: live-pulse 1.4s ease-in-out infinite; }
+@keyframes live-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .cue .live-now::before { animation: none; } }
 .cue-look { align-self: start; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--ink-2); margin-top: 2px; }
 .cue-look svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .cue-look:hover { color: var(--accent); background: var(--surface); }
@@ -171,5 +174,4 @@ html.no-scroll, html.no-scroll body { overflow: hidden; }
   .stage.over .cap { left: 2%; right: 2%; bottom: max(44px, 8%); }
   .cap-ja { font-size: calc(1.1875rem * var(--cap-size)); }
   .cap-tr { font-size: calc(0.9375rem * var(--cap-size)); }
-  .cap .cap-heard { font-size: calc(0.875rem * var(--cap-size)); }
 }

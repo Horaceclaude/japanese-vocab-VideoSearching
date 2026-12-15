@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  const V = '20261215b';
+  const V = '20261215c';
   const SR = 16000;
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -248,6 +248,7 @@
     asr: null,          // running or stopped speech job
     live: null,         // listening while it plays
     active: -1,
+    view: null,         // while listening: the line being said now, or the one just said (see liveView)
     playUntil: null,
     followHoldUntil: 0
   };
@@ -554,7 +555,7 @@
     if (!S.cues.length && !running && !S.live) {
       if (src.kind === 'url' && src.cors === null) setStatus('Opening the link…');
       else if (closed && liveMode) setStatus((src.kind === 'yt' ? 'YouTube doesn\'t let other pages download a video\'s sound or captions, ' : 'This site doesn\'t let other pages read its video, ')
-        + 'so this page listens to it while it plays. Press Start live captions, then play the video: each Japanese line appears with your languages under it.');
+        + 'so this page listens to it while it plays. Press Start live captions, then play the video: the Japanese shows as it is said, with your languages right under it.');
       else if (closed) setStatus(src.kind === 'yt' ? (DEV.mobile ? 'On a phone this page can\'t hear YouTube videos. Here is what works:' : 'This browser can\'t share a tab\'s sound. Here is what works:') : 'This site doesn\'t let other pages read its video. Here is what works:');
       else if (S.decodeFailed) setStatus('This browser couldn\'t read the sound of this file in one go. Caption it while it plays instead' + (chrome ? '.' : ', or try Chrome on a computer.'));
       else setStatus('No captions yet. Make them with AI on this device' + (liveMode ? ', caption it as it plays' : '') + ', or add subtitles.');
@@ -568,7 +569,7 @@
       ? 'Your browser asks what to share: choose this tab and keep "Also share tab audio" on. '
       : 'Plays the video and listens to it; only the parts you play get captions. ';
     if (chrome) {
-      t += (DEV.edge ? 'The browser\'s speech recognition' : 'Chrome\'s speech recognition') + ' writes each line about a second after it is said, with your languages under it. '
+      t += (DEV.edge ? 'The browser\'s speech recognition' : 'Chrome\'s speech recognition') + ' shows the Japanese as it is said, with your languages right under it, also in full screen. '
         + (DEV.edge ? 'To do that, the browser sends the video\'s sound to its speech service.' : 'To do that, Chrome sends the video\'s sound to Google\'s speech service.');
     } else t += 'The AI model on this device writes the captions a few seconds after the speech; the sound stays on this device.';
     $('#live-note').textContent = t;
@@ -807,7 +808,7 @@
       return;
     }
     if (S.live) { if (stream) stream.getTracks().forEach((t) => t.stop()); return; }
-    const L = { mode, sess: S.sess, stream, track, ctx, ownCtx: mode === 'tab', engine: null, last: null, interim: '', interimIdx: [] };
+    const L = { mode, sess: S.sess, stream, track, ctx, ownCtx: mode === 'tab', engine: null, last: null, interim: '', interimIdx: [], interimVt: 0, view: null, viewSeq: 0, trq: {} };
     S.live = L;
     if (stream) track.addEventListener('ended', () => { if (S.live === L) stopLive(); });
     placeCaptions();
@@ -821,7 +822,7 @@
   function liveStatus(L) {
     const n = S.cues.length ? ' ' + nLines(S.cues.length) + ' so far.' : '';
     const where = L.mode === 'tab' ? 'Listening to this tab' : 'Listening';
-    if (L.engine === 'chrome') return where + ' with ' + speechName() + '. Play the video: each Japanese line and its translations appear together, about a second after the words.' + n;
+    if (L.engine === 'chrome') return where + ' with ' + speechName() + '. Play the video: the Japanese shows as it is said, with your languages right under it.' + n;
     return where + ' with the AI model on this device. Play the video: captions appear a few seconds after the speech.' + n;
   }
   function stopLive() {
@@ -903,18 +904,20 @@
     if (S.live !== L || L.rec !== rec) return;
     const t = P.time();
     L.started = true; L.lastWords = performance.now(); L.netErrors = 0;
+    if (t > L.front) L.front = t;
     let interim = '';
     const idx = [];
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
       const r = ev.results[i];
       let info = L.res[i];
       if (!info) {
-        info = L.res[i] = { t0: t, shown: '', full: '', t1: null, final: false, pre: '' };
+        info = L.res[i] = { t0: t, tl: t, shown: '', full: '', t1: null, final: false, pre: '' };
         // Chrome ended the last session in the middle of a sentence: its last words begin this one.
         if (L.carry) { info.pre = L.carry.text; info.t0 = L.carry.from; L.carry = null; }
       }
       if (info.final) continue;
       const full = info.pre + cleanSpeech(r && r[0] && r[0].transcript);
+      if (full !== info.full) info.tl = t;          // when its newest words arrived
       let text = full;
       if (info.shown) {
         // The start of this was already shown (Chrome was slow to finish it): only the words after it are new.
@@ -924,38 +927,138 @@
       }
       info.full = full;
       const from = info.shown ? info.t1 : info.t0;
-      if (r.isFinal) { info.final = true; if (text) commitLive(L, text, from, t); }
+      if (r.isFinal) { info.final = true; if (text) commitLive(L, text, from, t, info.tl); }
       else if (text) { interim += text; idx.push(i); }
     }
     L.interimIdx = idx;
-    if (interim !== L.interim) { L.interim = interim; L.interimAt = performance.now(); drawCap(); }
+    if (interim !== L.interim) { L.interim = interim; L.interimAt = performance.now(); L.interimVt = t; }
+    showHeard(L);
   }
-  // A finished line: its words began a little before Chrome first showed them, and ended a little before now.
-  function commitLive(L, text, t0, t) {
+  // A finished line. Its words began a little before Chrome first showed them, and ended about when the
+  // last of them arrived (Chrome says the line is finished a little later).
+  function commitLive(L, text, t0, t, tEnd) {
     L.gotWords = true;
     // Only punctuation (the end of the last sentence): it belongs to that line.
     if (!/[^\s　。、，,.！？!?「」『』…〜]/.test(text)) {
-      const prev = L.last && S.cues.find((c) => c.id === L.last.ids[L.last.ids.length - 1]);
-      if (prev && !/[。！？!?]$/.test(prev.ja)) { prev.ja += text.trim(); prev._segs = null; cuesChanged(); }
+      const prev = L.last && cueById(L.last.ids[L.last.ids.length - 1]);
+      if (prev && !/[。！？!?]$/.test(prev.ja)) {
+        prev.ja += text.trim(); prev._segs = null; cuesChanged();
+        const v = L.view;
+        if (v && v.final && v.ids.includes(prev.id)) { v.ja = viewCues(v).map((c) => c.ja).join(''); tick(true); }
+      }
       return;
     }
     const rate = P.rate() || 1;
     const speak = Math.max(0.8, text.length * 0.11) * rate;      // about 9 characters a second
-    let e = Math.max(0, t - 0.4 * rate);
+    let e = Math.max(0, Math.min(t - 0.4 * rate, tEnd != null ? tEnd + 0.15 * rate : Infinity));
     let s = Math.min(t0 - 0.6 * rate, e - speak);
     if (e - s > 20) s = e - speak;                                 // the video jumped while it was being said
     s = Math.max(0, s);
     if (e < s + 0.5) e = s + 0.5;
     // The same words again after going back in the video: keep the line that is already there.
-    if (coveredRatio(s, e) > 0.6 && (t < L.front - 2 || heardBefore(s, e, text))) return;
+    if (coveredRatio(s, e) > 0.6 && (t < L.front - 2 || heardBefore(s, e, text))) {
+      const near = mostOverlap(s, e);
+      finishView(L, text, near ? [near.id] : []);
+      return;
+    }
     L.front = Math.max(L.front, t);
     const top = cueSeq;
     addSegments([{ s, e, text }]);
     const ids = S.cues.filter((c) => c.id > top).map((c) => c.id);
     if (ids.length) L.last = { ids, at: P.time() };
     if (S.live === L) setStatus('Listening… ' + nLines(S.cues.length) + ' so far.');
-    tick(true);
+    finishView(L, text, ids);
     scheduleSave();
+  }
+  function mostOverlap(s, e) {
+    let best = null, most = 0;
+    for (const c of S.cues) { const o = Math.min(e, c.e) - Math.max(s, c.s); if (o > most) { most = o; best = c; } }
+    return best;
+  }
+  const cueById = (id) => S.cues.find((c) => c.id === id) || null;
+
+  /* What the caption shows while Chrome listens. Like Chrome's Live Caption, the words appear as they are
+     said: the line being said now grows on the video, with its translation right under it (Chrome's
+     translator follows the words as they come), and once it is finished it stays until the next words. */
+  const heardText = (L) => (L.carry ? L.carry.text : '') + (L.interim || '');
+  function newView(L) {
+    L.view = { seq: ++L.viewSeq, ja: '', final: false, ids: [], vt: P.time(), at: performance.now(), tr: {}, trFor: {} };
+    return L.view;
+  }
+  function showHeard(L) {
+    const text = heardText(L);
+    if (!text) return;
+    const v = L.view && !L.view.final ? L.view : newView(L);
+    if (v.ja === text) return;
+    v.ja = text; v.vt = P.time(); v.at = performance.now();
+    liveTr(L);
+    tick(true);
+  }
+  function finishView(L, text, ids) {
+    const v = L.view && !L.view.final ? L.view : newView(L);
+    v.final = true; v.ids = ids;
+    const cues = viewCues(v);
+    v.ja = cues.length ? cues.map((c) => c.ja).join('') : text;
+    v.vt = P.time(); v.at = performance.now();
+    liveTr(L);
+    tick(true);
+  }
+  const viewCues = (v) => v.ids.map(cueById).filter(Boolean);
+  // The view, while it is current: the words being said, or the finished line for as long as it takes to
+  // read it. After going back in the video, the lines show at their own times instead.
+  function liveView(L, t) {
+    const v = L.view;
+    if (!v || L.engine !== 'chrome' || t < L.front - 1.5) return null;
+    if (!v.final) return P.paused() || performance.now() - v.at < 6000 ? v : null;
+    const rate = P.rate() || 1;
+    return t >= v.vt - 1 && t - v.vt < (Math.max(2, v.ja.length * 0.12) + 3) * rate ? v : null;
+  }
+  // A view's translation: the finished line's own, or what Chrome's translator made of the words so far.
+  function viewText(v, lang) {
+    const cues = v.final ? viewCues(v) : [];
+    if (cues.length && cues.every((c) => c.tr && c.tr[lang])) return cues.map((c) => c.tr[lang]).join(' ');
+    return v.tr[lang] || '';
+  }
+  // Only Chrome's translator works on the words as they come: it is on this device and fast. The other
+  // translators get each finished line (see runLang).
+  function liveTr(L) {
+    const v = L.view;
+    if (!v || !v.ja || S.live !== L || !hasBuiltin() || settings.engine === 'online' || settings.engine === 'local') return;
+    for (const lang of settings.langs) {
+      const st = trState(lang);
+      if (st.engine && st.engine !== 'builtin') continue;          // this language uses another translator
+      const q = L.trq[lang] || (L.trq[lang] = { busy: false, at: 0, timer: null, tr: null, pre: null, fails: 0, failAt: 0 });
+      if (q.busy || q.timer || q.fails >= 3 || v.trFor[lang] === v.ja) continue;
+      if (v.final && viewCues(v).length && viewCues(v).every((c) => c.tr && c.tr[lang])) continue;
+      const tr = st.translator || q.tr;
+      if (!tr) {
+        // Chrome's translator is still getting ready (see primeTranslators): start once it is.
+        const p = builtinPre.get(lang);
+        if (p && q.pre !== p) { q.pre = p; p.then((x) => { if (x) { q.tr = x; if (S.live === L) liveTr(L); } }); }
+        continue;
+      }
+      const now = performance.now();
+      const wait = Math.max(v.final ? 0 : 400 - (now - q.at), q.fails ? 1500 - (now - q.failAt) : 0);
+      if (wait > 0) { q.timer = setTimeout(() => { q.timer = null; if (S.live === L) liveTr(L); }, wait); continue; }
+      const text = v.ja;
+      q.busy = true; q.at = now;
+      Promise.resolve().then(() => tr.translate(text)).then((out) => {
+        q.busy = false; q.fails = 0;
+        out = tidy(out);
+        if (S.live !== L) return;
+        if (out) {
+          v.tr[lang] = out; v.trFor[lang] = text;
+          // The finished line: this is its translation too, so it isn't translated twice.
+          const cues = v.final ? viewCues(v) : [];
+          if (cues.length === 1 && cues[0].ja === text && !cues[0].tr[lang]) { cues[0].tr[lang] = out; onTranslated(cues[0], lang); }
+          if (S.view === v) tick(true);
+        }
+        liveTr(L);
+      }, () => {
+        q.busy = false; q.fails++; q.failAt = performance.now();
+        if (S.live === L) liveTr(L);
+      });
+    }
   }
   function heardBefore(s, e, text) {
     const norm = (x) => String(x).replace(/[\s　。、，,.！？!?「」『』…〜ー]/g, '');
@@ -977,15 +1080,15 @@
     const from = interimStart(L);
     for (const i of L.interimIdx || []) { const info = L.res[i]; if (info) { info.shown = info.full; info.t1 = null; } }
     L.interim = ''; L.interimIdx = [];
-    commitLive(L, text, from, P.time());
-    drawCap();
+    commitLive(L, text, from, P.time(), L.interimVt);
+    tick(true);
   }
   function commitCarry(L) {
     const c = L.carry;
     if (!c) return;
     L.carry = null;
-    commitLive(L, c.text, c.from, P.time());
-    drawCap();
+    commitLive(L, c.text, c.from, P.time(), c.vt);
+    tick(true);
   }
   function chromeError(L, rec, ev) {
     if (S.live !== L || L.rec !== rec) return;
@@ -1001,7 +1104,7 @@
     if (L.interim) {
       // Unfinished words: while the video plays they begin the next session's first line (see chromeResult).
       if (P.paused() || L.fatal) commitInterim(L);
-      else { const text = L.interim, from = interimStart(L); L.interim = ''; L.interimIdx = []; L.carry = { text, from, at: performance.now() }; }
+      else { const text = L.interim, from = interimStart(L); L.interim = ''; L.interimIdx = []; L.carry = { text, from, at: performance.now(), vt: L.interimVt }; }
     }
     if (L.fatal) { toWhisper(L, L.fatal); return; }
     if (!L.started && ++L.noStart >= 3) { toWhisper(L, 'no-start'); return; }
@@ -1028,6 +1131,7 @@
     clearInterval(L.watch); L.watch = null;
     if (keepWords) commitInterim(L);
     L.interim = ''; L.interimIdx = []; L.waitPlay = false; L.carry = null;
+    for (const q of Object.values(L.trq || {})) { clearTimeout(q.timer); q.timer = null; }
     const rec = L.rec;
     L.rec = null;
     if (rec) {
@@ -1043,7 +1147,7 @@
     toast(L.gotWords ? name + ' stopped working, so the AI model on this device is listening now.'
       : name + ' isn\'t available here, so the AI model on this device is listening instead.');
     await startWhisperLive(L);
-    if (S.live === L) { renderJaOptions(); drawCap(); }
+    if (S.live === L) { renderJaOptions(); tick(true); }
   }
   function onLiveBlock(L, pcm) {
     if (S.live !== L || L.sess !== S.sess) return;
@@ -1082,7 +1186,13 @@
       if (sess !== S.sess) { endJob(id); return; }
       if (m.type === 'progress') { setProgress(m.total ? m.loaded / m.total : 0, 'Downloading the speech model: ' + mb(m.loaded) + (m.total ? ' of ' + mb(m.total) : '')); }
       else if (m.type === 'loaded') { if (!L.loaded) { L.loaded = true; setProgress(null); } }
-      else if (m.type === 'asr-part') addSegments(m.segs, { from: s, to: e });
+      else if (m.type === 'asr-part') {
+        // The lines arrive after their words were said: they show on the video from now (see liveIndex).
+        const top = cueSeq;
+        addSegments(m.segs, { from: s, to: e });
+        const ids = S.cues.filter((c) => c.id > top).map((c) => c.id);
+        if (ids.length && S.live === L) { L.last = { ids, at: P.time() }; tick(true); }
+      }
       else if (m.type === 'asr-done' || m.type === 'error') {
         endJob(id); L.pending--;
         if (m.type === 'error') {
@@ -1271,9 +1381,9 @@
     const hold = next ? Math.min(1.2, Math.max(0, next.s - cue.e)) : 1.2;
     return t <= cue.e + hold ? at : -1;
   }
-  // While listening, a line arrives just after its words were said, when the video is already past them.
-  // So, like Chrome's Live Caption, it shows from the moment it arrives, for as long as it takes to read,
-  // and the last one stays a little longer if nothing new is said. Going back shows lines at their own times.
+  // While the AI model listens, its lines arrive a few seconds after their words were said, when the video
+  // is already past them. So each one shows from the moment it arrives, for as long as it takes to read, and
+  // the last one stays a little longer if nothing new is said. Going back shows lines at their own times.
   function liveIndex(t) {
     const L = S.live, last = L && L.last;
     if (!last || t < last.at - 1) return null;
@@ -1417,18 +1527,61 @@
     p.append(t || '…');
     return p;
   }
+  // The live view's translated line (see liveView): "…" until the first translation of its words arrives.
+  function viewTrLine(cls, v, lang, withTag) {
+    const L = LANG[lang] || {};
+    let t = viewText(v, lang);
+    const st = TR[lang];
+    if (!t && !(st && !/^(error|quota|click)$/.test(st.state))) return null;
+    if (t.length > 160) t = '…' + t.slice(-150).replace(/^\S*\s(?=\S)/, '');
+    const p = el('p', { class: cls + (t ? '' : ' pending'), lang, dir: L.rtl ? 'rtl' : null });
+    if (withTag) p.appendChild(el('b', { class: 'tag', lang: 'und' }, tagOf(lang)));
+    p.append(t || '…');
+    return p;
+  }
+  // A long stretch of speech without a pause: the caption keeps its last words.
+  function viewJa(v) {
+    if (!v._ja || v._ja.src !== v.ja) v._ja = { src: v.ja, ja: v.ja.length > 64 ? '…' + v.ja.slice(-60) : v.ja };
+    return v._ja;
+  }
   function drawCap() {
     const cap = $('#cap');
-    const cue = S.cues[S.active];
-    const heard = settings.showJa && S.live ? (S.live.carry ? S.live.carry.text : '') + S.live.interim : '';   // the words being said now, before the line is finished
+    const v = S.view;
+    const cue = v ? null : S.cues[S.active];
+    const many = settings.langs.length > 1;
     cap.textContent = '';
-    cap.classList.toggle('blank', !cue && !heard);
-    if (cue) {
+    cap.classList.toggle('blank', !v && !cue);
+    if (v) {
+      if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, viewJa(v)); cap.appendChild(p); }
+      for (const lang of settings.langs) { const p = viewTrLine('cap-tr', v, lang, many); if (p) cap.appendChild(p); }
+    } else if (cue) {
       if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, cue); cap.appendChild(p); }
-      const many = settings.langs.length > 1;
       for (const lang of settings.langs) { const p = trLine('cap-tr', cue, lang, many); if (p) cap.appendChild(p); }
     }
-    if (heard) cap.appendChild(el('p', { class: 'cap-heard', lang: 'ja' }, heard.length > 40 ? '…' + heard.slice(-40) : heard));
+    drawLiveRow();
+  }
+  // The transcript's last row while words are being said: the same words as the caption, as they come.
+  let liveRow = null;
+  function drawLiveRow() {
+    const list = $('#cues');
+    const v = S.view && !S.view.final ? S.view : null;
+    if (!v) {
+      if (liveRow && liveRow.parentNode) { liveRow.remove(); $('#cues-empty').hidden = !!S.cues.length; }
+      return;
+    }
+    if (!liveRow) {
+      liveRow = el('li', { class: 'cue live-row now' });
+      liveRow.append(el('span', { class: 'cue-time live-now' }, 'Now'), el('div', { class: 'cue-body' }));
+    }
+    const body = liveRow.lastChild;
+    body.textContent = '';
+    const ja = el('p', { class: 'cue-ja', lang: 'ja' });
+    fillJa(ja, v);
+    body.appendChild(ja);
+    for (const lang of settings.langs) { const p = viewTrLine('cue-tr', v, lang, true); if (p) body.appendChild(p); }
+    if (list.lastChild !== liveRow) list.appendChild(liveRow);
+    $('#cues-empty').hidden = true;
+    if (settings.follow && Date.now() > S.followHoldUntil && list.scrollHeight > list.clientHeight) list.scrollTop = list.scrollHeight;
   }
 
   // The transcript list: one row per line, reused between redraws.
@@ -1468,6 +1621,7 @@
     list.replaceChildren(...rows);
     $('#cues-empty').hidden = !!S.cues.length;
     markActive(true);
+    drawLiveRow();
   }
   function redrawJa() {
     for (const cue of S.cues) { const li = liById.get(cue.id); if (li) fillRow(li, cue); }
@@ -1480,7 +1634,7 @@
   }
   function markActive(force) {
     const list = $('#cues');
-    const prev = list.querySelector('.cue.now');
+    const prev = list.querySelector('.cue.now:not(.live-row)');
     const cue = S.cues[S.active];
     const li = cue ? liById.get(cue.id) : null;
     if (prev && prev !== li) prev.classList.remove('now');
@@ -1498,11 +1652,18 @@
     if (!P.kind) return;
     const t = P.time();
     if (S.playUntil != null && t >= S.playUntil) { S.playUntil = null; P.pause(); }
-    if (S.live && S.live.waitPlay && !P.paused()) resumeChrome(S.live);
-    const live = S.live ? liveIndex(t) : null;
-    const i = live != null ? live : findCue(t);
-    if (i !== S.active || force) {
-      S.active = i;
+    const L = S.live;
+    if (L && L.waitPlay && !P.paused()) resumeChrome(L);
+    // Listening with Chrome: the words being said (see liveView). With the AI model: the lines as they arrive.
+    const v = L ? liveView(L, t) : null;
+    let i;
+    if (v) i = v.ids.length ? S.cues.findIndex((c) => c.id === v.ids[0]) : -1;
+    else {
+      const li = L && L.engine === 'whisper' ? liveIndex(t) : null;
+      i = li != null ? li : findCue(t);
+    }
+    if (i !== S.active || v !== S.view || force) {
+      S.active = i; S.view = v;
       drawCap();
       markActive(false);
     }
@@ -2205,5 +2366,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
   // For automated checks.
-  window.__cap = { S, P, settings, TR, parseSubs, parseYouTube, splitText, addSegments, setCues, buildExport, findCue, liveIndex, openFile, openLink, startAsr, startLive, stopLive, renderJaOptions, toggleLang, runLang, DEV, asrModels, chromeSpeechOk, chromeSpeechPossible, builtinPre, primeTranslators, cleanSpeech, setYtCaptions };
+  window.__cap = { S, P, settings, TR, parseSubs, parseYouTube, splitText, addSegments, setCues, buildExport, findCue, liveIndex, liveView, viewText, openFile, openLink, startAsr, startLive, stopLive, renderJaOptions, toggleLang, runLang, DEV, asrModels, chromeSpeechOk, chromeSpeechPossible, builtinPre, primeTranslators, cleanSpeech, setYtCaptions };
 })();
