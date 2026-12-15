@@ -405,3 +405,18 @@ kbd { font: 700 0.75rem var(--font-ui); border: 1px solid var(--line); border-bo
 /* a reading wider than its kanji is centred over them without spreading the kanji apart */
 ruby { ruby-align: center; }
 rt { white-space: nowrap; }
+
+/* ---------- pages menu in the top bar (shared by both pages) ---------- */
+.top-end { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nav { display: flex; gap: 2px; }
+.nav a { font-size: 0.875rem; font-weight: 500; color: var(--ink-2); text-decoration: none; padding: 8px 11px; border-radius: 10px; white-space: nowrap; }
+.nav a:hover { color: var(--ink); background: var(--surface-2); }
+.nav a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+.nav-s { display: none; }
+@media (max-width: 560px) {
+  .nav-l { display: none; }
+  .nav-s { display: inline; }
+  .nav a { padding: 7px 9px; }
+  .top-end { gap: 6px; }
+}
+@media (max-width: 400px) { .brand-en { display: none; } }

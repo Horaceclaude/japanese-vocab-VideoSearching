@@ -638,6 +638,12 @@
       yt.href = 'https://www.youtube.com/watch?v=' + encodeURIComponent(state.videoId) + (state.clipTime > 0 ? '&t=' + state.clipTime + 's' : '');
       yt.hidden = false;
     } else yt.hidden = true;
+    // The same video on the captions page, at the same moment, for the whole-video captions and translations.
+    const cap = $('#cap-link');
+    if (cap) {
+      if (state.videoId) { cap.href = 'captions.html?v=' + encodeURIComponent(state.videoId) + (state.clipTime > 0 ? '&t=' + Math.floor(state.clipTime) : ''); cap.hidden = false; }
+      else cap.hidden = true;
+    }
     const js = $('#jisho-sentence');
     if (state.targetText) { js.href = 'https://jisho.org/search/' + encodeURIComponent(state.targetText); js.hidden = false; }
     else js.hidden = true;

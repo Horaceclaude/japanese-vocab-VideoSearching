@@ -1,0 +1,1883 @@
+/* Kikitori video captions.
+ *
+ * Open a YouTube link, a video link or a file from the device. Japanese captions come from a speech
+ * model that runs in this browser (Whisper or Kotoba-Whisper through Transformers.js, in a worker),
+ * from the video's own captions, or from a subtitle file or a pasted transcript. Every line can be
+ * translated into several languages, and all of them show together under the Japanese line, on the
+ * video and in the transcript list.
+ */
+(function () {
+  'use strict';
+
+  const V = '20261215a';
+  const SR = 16000;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const el = (tag, attrs, text) => {
+    const n = document.createElement(tag);
+    if (attrs) for (const k in attrs) if (attrs[k] != null && attrs[k] !== false) n.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const store = {
+    get(key, fallback) { try { const v = localStorage.getItem('kikitori.' + key); return v == null ? fallback : JSON.parse(v); } catch (e) { return fallback; } },
+    set(key, value) { try { localStorage.setItem('kikitori.' + key, JSON.stringify(value)); } catch (e) { /* private mode */ } }
+  };
+  const LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  const params = new URLSearchParams(location.search);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const mb = (bytes) => (bytes / 1048576 < 10 ? (bytes / 1048576).toFixed(1) : Math.round(bytes / 1048576)) + ' MB';
+  const nLines = (n) => n + (n === 1 ? ' line' : ' lines');
+  const toHira = (s) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+  function fmtTime(t) {
+    t = Math.max(0, Math.floor(t || 0));
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+  }
+  function fmtDur(sec) {
+    sec = Math.round(sec);
+    if (sec < 60) return sec + ' s';
+    const m = Math.round(sec / 60);
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  }
+
+  /* ---------- languages ---------- */
+  // c: code for Chrome's translator (BCP 47), n: own name, e: English name, s: short tag, nllb: NLLB-200 code, mm: MyMemory code
+  const LANGS = [
+    { c: 'en', n: 'English', e: 'English', s: 'EN', nllb: 'eng_Latn' },
+    { c: 'zh-Hant', n: '繁體中文', e: 'Chinese (Traditional)', s: '繁中', nllb: 'zho_Hant', mm: 'zh-TW' },
+    { c: 'zh', n: '简体中文', e: 'Chinese (Simplified)', s: '简中', nllb: 'zho_Hans', mm: 'zh-CN' },
+    { c: 'ko', n: '한국어', e: 'Korean', s: '한', nllb: 'kor_Hang' },
+    { c: 'es', n: 'Español', e: 'Spanish', s: 'ES', nllb: 'spa_Latn' },
+    { c: 'pt', n: 'Português', e: 'Portuguese', s: 'PT', nllb: 'por_Latn', mm: 'pt-BR' },
+    { c: 'fr', n: 'Français', e: 'French', s: 'FR', nllb: 'fra_Latn' },
+    { c: 'de', n: 'Deutsch', e: 'German', s: 'DE', nllb: 'deu_Latn' },
+    { c: 'vi', n: 'Tiếng Việt', e: 'Vietnamese', s: 'VI', nllb: 'vie_Latn' },
+    { c: 'id', n: 'Bahasa Indonesia', e: 'Indonesian', s: 'ID', nllb: 'ind_Latn' },
+    { c: 'th', n: 'ไทย', e: 'Thai', s: 'TH', nllb: 'tha_Thai' },
+    { c: 'ru', n: 'Русский', e: 'Russian', s: 'RU', nllb: 'rus_Cyrl' },
+    { c: 'yue', n: '粵語', e: 'Cantonese', s: '粵', nllb: 'yue_Hant', mm: 'zh-HK' },
+    { c: 'it', n: 'Italiano', e: 'Italian', nllb: 'ita_Latn' },
+    { c: 'ar', n: 'العربية', e: 'Arabic', nllb: 'arb_Arab', rtl: true },
+    { c: 'hi', n: 'हिन्दी', e: 'Hindi', nllb: 'hin_Deva' },
+    { c: 'bn', n: 'বাংলা', e: 'Bengali', nllb: 'ben_Beng' },
+    { c: 'tr', n: 'Türkçe', e: 'Turkish', nllb: 'tur_Latn' },
+    { c: 'pl', n: 'Polski', e: 'Polish', nllb: 'pol_Latn' },
+    { c: 'uk', n: 'Українська', e: 'Ukrainian', nllb: 'ukr_Cyrl' },
+    { c: 'nl', n: 'Nederlands', e: 'Dutch', nllb: 'nld_Latn' },
+    { c: 'ms', n: 'Bahasa Melayu', e: 'Malay', nllb: 'zsm_Latn' },
+    { c: 'fil', n: 'Filipino', e: 'Filipino', nllb: 'tgl_Latn', mm: 'tl' },
+    { c: 'my', n: 'မြန်မာ', e: 'Burmese', nllb: 'mya_Mymr' },
+    { c: 'km', n: 'ខ្មែរ', e: 'Khmer', nllb: 'khm_Khmr' },
+    { c: 'lo', n: 'ລາວ', e: 'Lao', nllb: 'lao_Laoo' },
+    { c: 'ne', n: 'नेपाली', e: 'Nepali', nllb: 'npi_Deva' },
+    { c: 'si', n: 'සිංහල', e: 'Sinhala', nllb: 'sin_Sinh' },
+    { c: 'mn', n: 'Монгол', e: 'Mongolian', nllb: 'khk_Cyrl' },
+    { c: 'ta', n: 'தமிழ்', e: 'Tamil', nllb: 'tam_Taml' },
+    { c: 'te', n: 'తెలుగు', e: 'Telugu', nllb: 'tel_Telu' },
+    { c: 'mr', n: 'मराठी', e: 'Marathi', nllb: 'mar_Deva' },
+    { c: 'gu', n: 'ગુજરાતી', e: 'Gujarati', nllb: 'guj_Gujr' },
+    { c: 'kn', n: 'ಕನ್ನಡ', e: 'Kannada', nllb: 'kan_Knda' },
+    { c: 'ml', n: 'മലയാളം', e: 'Malayalam', nllb: 'mal_Mlym' },
+    { c: 'pa', n: 'ਪੰਜਾਬੀ', e: 'Punjabi', nllb: 'pan_Guru' },
+    { c: 'ur', n: 'اردو', e: 'Urdu', nllb: 'urd_Arab', rtl: true },
+    { c: 'fa', n: 'فارسی', e: 'Persian', nllb: 'pes_Arab', rtl: true },
+    { c: 'he', n: 'עברית', e: 'Hebrew', nllb: 'heb_Hebr', rtl: true },
+    { c: 'el', n: 'Ελληνικά', e: 'Greek', nllb: 'ell_Grek' },
+    { c: 'sv', n: 'Svenska', e: 'Swedish', nllb: 'swe_Latn' },
+    { c: 'no', n: 'Norsk', e: 'Norwegian', nllb: 'nob_Latn' },
+    { c: 'da', n: 'Dansk', e: 'Danish', nllb: 'dan_Latn' },
+    { c: 'fi', n: 'Suomi', e: 'Finnish', nllb: 'fin_Latn' },
+    { c: 'is', n: 'Íslenska', e: 'Icelandic', nllb: 'isl_Latn' },
+    { c: 'cs', n: 'Čeština', e: 'Czech', nllb: 'ces_Latn' },
+    { c: 'sk', n: 'Slovenčina', e: 'Slovak', nllb: 'slk_Latn' },
+    { c: 'hu', n: 'Magyar', e: 'Hungarian', nllb: 'hun_Latn' },
+    { c: 'ro', n: 'Română', e: 'Romanian', nllb: 'ron_Latn' },
+    { c: 'bg', n: 'Български', e: 'Bulgarian', nllb: 'bul_Cyrl' },
+    { c: 'sr', n: 'Српски', e: 'Serbian', nllb: 'srp_Cyrl' },
+    { c: 'hr', n: 'Hrvatski', e: 'Croatian', nllb: 'hrv_Latn' },
+    { c: 'sl', n: 'Slovenščina', e: 'Slovenian', nllb: 'slv_Latn' },
+    { c: 'lt', n: 'Lietuvių', e: 'Lithuanian', nllb: 'lit_Latn' },
+    { c: 'lv', n: 'Latviešu', e: 'Latvian', nllb: 'lvs_Latn' },
+    { c: 'et', n: 'Eesti', e: 'Estonian', nllb: 'est_Latn' },
+    { c: 'ca', n: 'Català', e: 'Catalan', nllb: 'cat_Latn' },
+    { c: 'eu', n: 'Euskara', e: 'Basque', nllb: 'eus_Latn' },
+    { c: 'gl', n: 'Galego', e: 'Galician', nllb: 'glg_Latn' },
+    { c: 'cy', n: 'Cymraeg', e: 'Welsh', nllb: 'cym_Latn' },
+    { c: 'ga', n: 'Gaeilge', e: 'Irish', nllb: 'gle_Latn' },
+    { c: 'ka', n: 'ქართული', e: 'Georgian', nllb: 'kat_Geor' },
+    { c: 'hy', n: 'Հայերեն', e: 'Armenian', nllb: 'hye_Armn' },
+    { c: 'az', n: 'Azərbaycan', e: 'Azerbaijani', nllb: 'azj_Latn' },
+    { c: 'kk', n: 'Қазақ', e: 'Kazakh', nllb: 'kaz_Cyrl' },
+    { c: 'uz', n: 'Oʻzbek', e: 'Uzbek', nllb: 'uzn_Latn' },
+    { c: 'sw', n: 'Kiswahili', e: 'Swahili', nllb: 'swh_Latn' },
+    { c: 'am', n: 'አማርኛ', e: 'Amharic', nllb: 'amh_Ethi' },
+    { c: 'af', n: 'Afrikaans', e: 'Afrikaans', nllb: 'afr_Latn' },
+    { c: 'zu', n: 'isiZulu', e: 'Zulu', nllb: 'zul_Latn' },
+    { c: 'jv', n: 'Basa Jawa', e: 'Javanese', nllb: 'jav_Latn' },
+    { c: 'eo', n: 'Esperanto', e: 'Esperanto', nllb: 'epo_Latn' }
+  ];
+  const POPULAR = ['en', 'zh-Hant', 'zh', 'ko', 'es', 'pt', 'fr', 'de', 'vi', 'id', 'th', 'ru'];
+  const LANG = {};
+  LANGS.forEach((l) => { LANG[l.c] = l; });
+  const tagOf = (c) => (LANG[c] && LANG[c].s) || c.toUpperCase();
+  const nameOf = (c) => (LANG[c] ? LANG[c].n : c);
+
+  function guessLangs() {
+    const out = [];
+    for (const raw of (navigator.languages || [navigator.language || 'en'])) {
+      const l = String(raw || '').toLowerCase();
+      let c = null;
+      if (/^zh-(hk|mo)/.test(l)) c = 'zh-Hant';
+      else if (/^zh-(tw|hant)/.test(l)) c = 'zh-Hant';
+      else if (/^zh/.test(l)) c = 'zh';
+      else if (/^(fil|tl)/.test(l)) c = 'fil';
+      else if (/^(nb|nn|no)/.test(l)) c = 'no';
+      else if (/^(iw|he)/.test(l)) c = 'he';
+      else { const b = l.split('-')[0]; if (LANG[b]) c = b; }
+      if (c && c !== 'ja' && !out.includes(c)) out.push(c);
+      if (out.length >= 2) break;
+    }
+    if (!out.includes('en')) out.push('en');
+    return out.slice(0, 2);
+  }
+
+  /* ---------- settings ---------- */
+  const settings = Object.assign({ langs: null, engine: 'auto', furi: true, showJa: true, pos: 'under', size: 1, follow: true, model: '', email: '' }, store.get('cap', {}));
+  if (!Array.isArray(settings.langs)) settings.langs = guessLangs();
+  settings.langs = settings.langs.filter((c) => LANG[c]);
+  const saveSettings = () => store.set('cap', settings);
+
+  /* ---------- this device ---------- */
+  const DEV = { webgpu: false, f16: false, mobile: false, chromium: false };
+  DEV.mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  DEV.chromium = !!(navigator.userAgentData && navigator.userAgentData.brands && navigator.userAgentData.brands.some((b) => /Chromium|Google Chrome|Microsoft Edge/.test(b.brand)));
+  const devReady = (async () => {
+    if (LOCAL && params.get('nogpu')) return;
+    try {
+      if (navigator.gpu) {
+        const ad = await Promise.race([navigator.gpu.requestAdapter(), sleep(3000).then(() => null)]);
+        if (ad) { DEV.webgpu = true; DEV.f16 = !!(ad.features && ad.features.has('shader-f16')); }
+      }
+    } catch (e) { /* no WebGPU */ }
+  })();
+
+  /* ---------- speech models ---------- */
+  function asrModels() {
+    const g = DEV.webgpu;
+    const list = [
+      { key: 'base', name: 'Fast: Whisper base', id: 'onnx-community/whisper-base',
+        device: g ? 'webgpu' : 'wasm', dtype: g ? { encoder_model: 'fp32', decoder_model_merged: 'q4' } : { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: g ? 206 : 77, win: [18, 28] },
+      { key: 'small', name: 'More accurate: Whisper small', id: 'onnx-community/whisper-small',
+        device: g ? 'webgpu' : 'wasm', dtype: g ? { encoder_model: DEV.f16 ? 'fp16' : 'fp32', decoder_model_merged: 'q4' } : { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: g ? (DEV.f16 ? 410 : 586) : 249, win: [18, 28] }
+    ];
+    if (g) list.push({ key: 'kotoba', name: 'Best for Japanese: Kotoba-Whisper', id: 'onnx-community/kotoba-whisper-v2.2-ONNX',
+      device: 'webgpu', dtype: DEV.f16 ? { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' } : { encoder_model: 'q4', decoder_model_merged: 'q4' }, mb: DEV.f16 ? 534 : 726, win: [9, 15] });
+    return list;
+  }
+  // The same model on the processor, for when the graphics chip fails.
+  function wasmVersion(m) {
+    if (m.key === 'kotoba' || m.device === 'wasm') return m.key === 'kotoba' ? Object.assign({}, asrModels()[0], { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, mb: 77 }) : null;
+    return Object.assign({}, m, { device: 'wasm', dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' } });
+  }
+  const SUFFIX = { fp32: '', fp16: '_fp16', q8: '_quantized', int8: '_int8', uint8: '_uint8', q4: '_q4', q4f16: '_q4f16', bnb4: '_bnb4' };
+  const modelHost = () => (LOCAL && params.get('modelhost')) || 'https://huggingface.co/';
+  async function isCached(m) {
+    try {
+      if (!('caches' in window)) return false;
+      const c = await caches.open('transformers-cache');
+      const url = modelHost() + m.id + '/resolve/main/onnx/encoder_model' + SUFFIX[m.dtype.encoder_model] + '.onnx';
+      return !!(await c.match(url));
+    } catch (e) { return false; }
+  }
+
+  /* ---------- workers ---------- */
+  let asrWorker = null, mtWorker = null, workerBroken = false;
+  const jobs = new Map();
+  let jobSeq = 0;
+  function makeWorker() {
+    let w;
+    try { w = new Worker('captions-worker.js?v=' + V, { type: 'module' }); }
+    catch (e) { workerBroken = true; return null; }
+    const init = { type: 'init' };
+    if (LOCAL && params.get('lib')) init.libUrl = params.get('lib');
+    if (LOCAL && params.get('modelhost')) init.modelHost = params.get('modelhost');
+    if (LOCAL && params.get('wasmhost')) init.wasmBase = params.get('wasmhost');
+    w.postMessage(init);
+    w.onmessage = (e) => { const m = e.data || {}; const j = jobs.get(m.job); if (j) j.on(m); };
+    w.onerror = (e) => {
+      e.preventDefault && e.preventDefault();
+      for (const [id, j] of jobs) if (j.worker === w) j.on({ type: 'error', job: id, message: 'worker: ' + (e.message || 'could not start') });
+    };
+    return w;
+  }
+  function getAsrWorker() { if (!asrWorker) asrWorker = makeWorker(); return asrWorker; }
+  function getMtWorker() { if (!mtWorker) mtWorker = makeWorker(); return mtWorker; }
+  function startJob(worker, msg, on, transfer) {
+    const id = ++jobSeq;
+    jobs.set(id, { worker, on });
+    worker.postMessage(Object.assign({}, msg, { job: id }), transfer || []);
+    return id;
+  }
+  function endJob(id) { jobs.delete(id); }
+
+  /* ---------- state ---------- */
+  const S = {
+    sess: 0,
+    src: null,          // { kind: 'yt'|'file'|'url', key, title, ytId, url, file, cors }
+    cues: [],           // [{ id, s, e, ja, tr: { lang: text } }] sorted by start
+    origin: '',         // where the captions came from
+    asr: null,          // running or stopped speech job
+    live: null,         // listening while it plays
+    active: -1,
+    playUntil: null,
+    followHoldUntil: 0
+  };
+  let cueSeq = 0;
+  const makeCue = (s, e, ja, tr) => ({ id: ++cueSeq, s, e, ja, tr: tr || {} });
+
+  /* ---------- small UI helpers ---------- */
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+  }
+  function notice(msg) {
+    const n = $('#notice');
+    n.textContent = msg || '';
+    n.hidden = !msg;
+  }
+  function setStatus(text) { $('#ja-status').textContent = text; }
+  function setProgress(frac, text) {
+    const box = $('#ja-progress');
+    if (frac == null) { box.hidden = true; return; }
+    box.hidden = false;
+    $('#ja-bar').style.width = (clamp(frac, 0, 1) * 100).toFixed(1) + '%';
+    $('#ja-progress-text').textContent = text || '';
+  }
+  function setBadge(text) { const b = $('#ja-badge'); b.textContent = text || ''; b.hidden = !text; }
+  async function copyText(text, done) {
+    try { await navigator.clipboard.writeText(text); toast(done); }
+    catch (e) {
+      const ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast(done); } catch (e2) { toast('Could not copy'); }
+      ta.remove();
+    }
+  }
+
+  /* ---------- player ---------- */
+  const P = {
+    kind: null, yt: null, ytReady: false, ytState: -1,
+    video: null,
+    time() {
+      if (this.kind === 'yt') return this.ytReady && this.yt.getCurrentTime ? this.yt.getCurrentTime() || 0 : 0;
+      if (this.kind === 'video') return this.video.currentTime || 0;
+      return 0;
+    },
+    duration() {
+      if (this.kind === 'yt') return this.ytReady && this.yt.getDuration ? this.yt.getDuration() || 0 : 0;
+      if (this.kind === 'video') return isFinite(this.video.duration) ? this.video.duration : 0;
+      return 0;
+    },
+    paused() {
+      if (this.kind === 'yt') return !(this.ytState === 1 || this.ytState === 3);
+      if (this.kind === 'video') return this.video.paused;
+      return true;
+    },
+    rate() {
+      if (this.kind === 'yt') return this.ytReady && this.yt.getPlaybackRate ? this.yt.getPlaybackRate() || 1 : 1;
+      if (this.kind === 'video') return this.video.playbackRate || 1;
+      return 1;
+    },
+    play() {
+      if (this.kind === 'yt' && this.ytReady) this.yt.playVideo();
+      else if (this.kind === 'video') { const p = this.video.play(); if (p && p.catch) p.catch(() => {}); }
+    },
+    pause() {
+      if (this.kind === 'yt' && this.ytReady) this.yt.pauseVideo();
+      else if (this.kind === 'video') this.video.pause();
+    },
+    seek(t) {
+      t = Math.max(0, t);
+      if (this.kind === 'yt' && this.ytReady) this.yt.seekTo(t, true);
+      else if (this.kind === 'video') this.video.currentTime = t;
+      tick(true);
+    }
+  };
+
+  let ytApi = null;
+  function loadYouTubeApi() {
+    if (window.YT && window.YT.Player) return Promise.resolve();
+    if (ytApi) return ytApi;
+    ytApi = new Promise((resolve, reject) => {
+      const prev = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => { if (typeof prev === 'function') prev(); resolve(); };
+      const s = document.createElement('script');
+      s.src = 'https://www.youtube.com/iframe_api';
+      s.onerror = () => { ytApi = null; reject(new Error('youtube')); };
+      document.head.appendChild(s);
+      setTimeout(() => reject(new Error('youtube-timeout')), 20000);
+    });
+    return ytApi;
+  }
+
+  function showPlayer(kind) {
+    $('#player-empty').hidden = !!kind;
+    $('#yt-wrap').hidden = kind !== 'yt';
+    $('#video').hidden = kind !== 'video';
+    $('#stage-tools').hidden = !kind;
+    $('#cap').hidden = !kind;
+    if (kind !== 'yt' && P.yt && P.ytReady) { try { P.yt.pauseVideo(); } catch (e) { /* ignore */ } }
+    if (kind !== 'video') { const v = $('#video'); if (!v.paused) v.pause(); }
+    P.kind = kind;
+    placeCaptions();
+  }
+
+  /* ---------- opening a video ---------- */
+  function parseStart(v) {
+    if (!v) return 0;
+    if (/^\d+(\.\d+)?$/.test(v)) return Number(v);
+    const m = String(v).match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
+    return m ? (Number(m[1]) || 0) * 3600 + (Number(m[2]) || 0) * 60 + (Number(m[3]) || 0) : 0;
+  }
+  function parseYouTube(raw) {
+    const s = String(raw || '').trim();
+    if (/^[\w-]{11}$/.test(s)) return { id: s, t: 0 };
+    let u;
+    try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch (e) { return null; }
+    const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+    let id = null;
+    if (host === 'youtu.be') id = u.pathname.slice(1).split('/')[0];
+    else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      if (u.pathname === '/watch') id = u.searchParams.get('v');
+      else { const m = u.pathname.match(/^\/(?:shorts|embed|live|v|e)\/([\w-]{11})/); if (m) id = m[1]; }
+    }
+    if (!id || !/^[\w-]{11}$/.test(id)) return null;
+    return { id, t: parseStart(u.searchParams.get('t') || u.searchParams.get('start') || '') };
+  }
+
+  function resetForNewSource() {
+    S.sess++;
+    stopAsr(true);
+    stopLive();
+    for (const st of Object.values(TR)) st.stop = true;
+    Object.keys(TR).forEach((k) => delete TR[k]);
+    S.cues = []; S.origin = ''; S.active = -1; S.playUntil = null; S.asrStopped = 0; S.decodeFailed = false;
+    liById.clear();
+    notice('');
+    setProgress(null);
+    setBadge('');
+    $('#paste-box').hidden = true;
+    cuesChanged(true);
+  }
+
+  function setUrlParam(name, value) {
+    try {
+      const u = new URL(location.href);
+      ['v', 'url', 't'].forEach((k) => u.searchParams.delete(k));
+      if (name) u.searchParams.set(name, value);
+      history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+    } catch (e) { /* ignore */ }
+  }
+
+  async function openLink(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return;
+    const yt = parseYouTube(text);
+    if (yt) return openYouTube(yt.id, yt.t);
+    let u = null;
+    try { u = new URL(/^[a-z]+:\/\//i.test(text) ? text : 'https://' + text); } catch (e) { u = null; }
+    if (!u || !/^https?:$/.test(u.protocol) || !/\./.test(u.hostname) && !LOCAL) {
+      notice('That doesn\'t look like a link. Paste a full YouTube link (youtube.com/watch?v=…, youtu.be/…) or a link to a video file.');
+      return;
+    }
+    return openUrl(u.href);
+  }
+
+  async function openYouTube(id, start) {
+    resetForNewSource();
+    S.src = { kind: 'yt', key: 'yt:' + id, ytId: id, title: '', cors: false };
+    setUrlParam('v', id);
+    showPlayer('yt');
+    renderJaOptions();
+    const sess = S.sess;
+    try { await loadYouTubeApi(); }
+    catch (e) { notice('The YouTube player could not load. Check the connection, or turn off a blocker for youtube.com, then try again.'); return; }
+    if (sess !== S.sess) return;
+    if (P.yt && P.ytReady) {
+      P.yt.cueVideoById({ videoId: id, startSeconds: start || 0 });
+    } else if (!P.yt) {
+      P.yt = new window.YT.Player('yt-host', {
+        videoId: id, width: '100%', height: '100%',
+        playerVars: { playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, cc_load_policy: 0, modestbranding: 1, start: Math.floor(start || 0), origin: location.origin },
+        events: {
+          onReady: () => { P.ytReady = true; if (S.src && S.src.kind === 'yt' && S.src.ytId !== id) P.yt.cueVideoById({ videoId: S.src.ytId }); updateYtTitle(); },
+          onStateChange: (ev) => { P.ytState = ev.data; updateYtTitle(); tick(true); },
+          onError: (ev) => {
+            const code = ev && ev.data;
+            notice(code === 101 || code === 150 || code === 153
+              ? 'The owner of this video doesn\'t let it play on other sites. You can still paste its transcript, but it can\'t play here.'
+              : code === 100 ? 'This video was not found. It may be private or removed.' : 'YouTube could not play this video here.');
+          }
+        }
+      });
+    }
+    await restoreSaved();
+    if (sess === S.sess && !S.cues.length) tryYouTubeCaptions(true);
+  }
+  function updateYtTitle() {
+    try {
+      const d = P.yt && P.yt.getVideoData && P.yt.getVideoData();
+      if (d && d.title && S.src && S.src.kind === 'yt' && d.video_id === S.src.ytId && S.src.title !== d.title) { S.src.title = d.title; scheduleSave(); }
+    } catch (e) { /* ignore */ }
+  }
+
+  let blobUrl = null;
+  let videoToken = 0;
+  function loadVideo(src, cors, onOk, onFail) {
+    const v = $('#video');
+    const token = ++videoToken;
+    v.onloadedmetadata = () => { if (token === videoToken) onOk(); };
+    v.onerror = () => { if (token === videoToken) onFail(v.error); };
+    if (cors) v.crossOrigin = 'anonymous'; else v.removeAttribute('crossorigin');
+    v.src = src;
+    v.load();
+  }
+
+  async function openFile(file) {
+    if (!file) return;
+    if (/\.(srt|vtt)$/i.test(file.name) || /^text\/vtt|subrip/.test(file.type)) { if (S.src) return loadSubtitleFile(file); notice('Open the video first, then add its subtitle file.'); return; }
+    resetForNewSource();
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = URL.createObjectURL(file);
+    S.src = { kind: 'file', key: 'file:' + file.name + ':' + file.size + ':' + file.lastModified, file, title: file.name, cors: true };
+    setUrlParam(null);
+    showPlayer('video');
+    renderJaOptions();
+    const sess = S.sess;
+    loadVideo(blobUrl, false, () => {}, () => {
+      if (sess !== S.sess) return;
+      notice('This browser can\'t play this file. Captions can still be made if its sound can be read; or try an .mp4 file.');
+    });
+    await restoreSaved();
+    if (sess === S.sess && !S.cues.length) maybeAutoStart();
+  }
+
+  async function openUrl(url) {
+    resetForNewSource();
+    S.src = { kind: 'url', key: 'url:' + url, url, title: decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || url), cors: null };
+    setUrlParam('url', url);
+    showPlayer('video');
+    renderJaOptions();
+    const sess = S.sess;
+    loadVideo(url, true, () => {
+      if (sess !== S.sess) return;
+      S.src.cors = true;
+      renderJaOptions();
+      if (!S.cues.length) maybeAutoStart();
+    }, () => {
+      if (sess !== S.sess) return;
+      // The site may not allow other pages to read it: play it without reading the sound.
+      loadVideo(url, false, () => { if (sess === S.sess) { S.src.cors = false; renderJaOptions(); } }, () => {
+        if (sess !== S.sess) return;
+        S.src.cors = false;
+        notice('This link didn\'t open as a video. It needs to be a YouTube link or a direct link to a video or audio file (for example ending in .mp4). Pages like Instagram or TikTok can\'t be opened here: download the video and choose the file instead.');
+        renderJaOptions();
+      });
+    });
+    await restoreSaved();
+  }
+
+  /* ---------- captions panel ---------- */
+  function renderJaOptions() {
+    const src = S.src;
+    $('#ja-opts').hidden = !src;
+    $('#ja-clear').hidden = !S.cues.length;
+    if (!src) { setStatus('Open a video first.'); return; }
+    const running = !!(S.asr && S.asr.running);
+    const canRead = src.kind === 'file' || (src.kind === 'url' && src.cors === true);
+    $('#opt-ai').hidden = !canRead && !(S.asr && S.asr.running);
+    $('#ai-start').disabled = running || !!S.live;
+    $('#ai-start').textContent = S.cues.length && /^(ai|live):/.test(S.origin || '') ? 'Make them again' : 'Make Japanese captions';
+    $('#ai-model').disabled = running || !!S.live;
+    $('#opt-yt').hidden = src.kind !== 'yt';
+    const tabOk = !DEV.mobile && DEV.chromium && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+    const liveMode = src.kind === 'file' && S.decodeFailed ? 'element' : (src.kind === 'yt' || (src.kind === 'url' && src.cors === false)) ? 'tab' : null;
+    $('#opt-live').hidden = !liveMode;
+    $('#live-start').hidden = !!S.live;
+    $('#live-stop').hidden = !S.live;
+    $('#live-start').disabled = running || (liveMode === 'tab' && !tabOk);
+    $('#live-start').dataset.mode = liveMode || '';
+    $('#live-note').textContent = liveMode === 'element'
+      ? 'Plays the video and writes captions a few seconds behind the speech. Keep the page open while it plays.'
+      : tabOk
+        ? 'Chrome will ask what to share: pick this tab and turn on "Also share tab audio". Captions appear a few seconds after the speech, for the parts you play.'
+        : 'This needs Chrome or Edge on a computer: it listens to this tab while the video plays.';
+    if (!S.cues.length && !running && !S.live) {
+      if (src.kind === 'yt') setStatus('YouTube doesn\'t let other pages download a video\'s sound, so use one of these:');
+      else if (src.kind === 'url' && src.cors === null) setStatus('Opening the link…');
+      else if (src.kind === 'url' && src.cors === false) setStatus('This site doesn\'t let other pages read its video, so the sound can\'t be captioned in the background. Download the file and choose it above, or use one of these:');
+      else if (S.decodeFailed) setStatus('This browser couldn\'t read the sound of this file in one go. Caption it while it plays instead, or try Chrome on a computer.');
+      else setStatus('No captions yet. Make them with AI on this device, or add subtitles.');
+    }
+    renderModelSelect();
+  }
+
+  let modelSelectSig = '';
+  async function renderModelSelect() {
+    await devReady;
+    const sel = $('#ai-model');
+    const models = asrModels();
+    const cached = await Promise.all(models.map(isCached));
+    const sig = models.map((m, i) => m.key + m.mb + cached[i]).join('|');
+    let want = settings.model;
+    if (!models.some((m) => m.key === want)) want = DEV.webgpu && !DEV.mobile ? 'kotoba' : 'base';
+    if (sig !== modelSelectSig) {
+      modelSelectSig = sig;
+      sel.textContent = '';
+      models.forEach((m, i) => sel.appendChild(el('option', { value: m.key }, m.name + (cached[i] ? ' · downloaded' : ' · ' + m.mb + ' MB'))));
+    }
+    sel.value = want;
+    const m = models.find((x) => x.key === want) || models[0];
+    const i = models.indexOf(m);
+    $('#ai-note').textContent = 'Runs on this device; the video and its sound never leave it. '
+      + (cached[i] ? 'This model is already downloaded. ' : 'The first time, the model downloads once (' + m.mb + ' MB) and is kept for next time. ')
+      + (m.device === 'webgpu' ? 'It uses this computer\'s graphics chip, so it is usually much faster than the video plays.' : DEV.mobile ? 'On a phone it can take about as long as the video, so keep the page open.' : 'It runs on the processor: a few minutes for a 10-minute video.');
+    return { model: m, cached: cached[i] };
+  }
+
+  // Once a model is in the browser, a new file gets its captions without another press.
+  async function maybeAutoStart() {
+    const sess = S.sess;
+    const { cached } = await renderModelSelect();
+    if (sess === S.sess && cached && !S.cues.length && !(S.asr && S.asr.running) && !S.live) startAsr();
+  }
+
+  function currentModel() {
+    const models = asrModels();
+    return models.find((m) => m.key === $('#ai-model').value) || models.find((m) => m.key === settings.model) || models[0];
+  }
+
+  /* ---------- reading the sound ---------- */
+  async function decodeAudio(buf) {
+    const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const decode = (ctx, data) => new Promise((resolve, reject) => {
+      const p = ctx.decodeAudioData(data, resolve, reject);
+      if (p && p.then) p.then(resolve, reject);
+    });
+    let ab, rate = SR;
+    try { ab = await decode(new Off(1, SR, SR), buf.slice(0)); }
+    catch (e) {
+      rate = 44100;
+      ab = await decode(new Off(1, rate, rate), buf);
+    }
+    const n = ab.length, chs = ab.numberOfChannels;
+    const mono = new Float32Array(n);
+    for (let c = 0; c < chs; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / chs; }
+    if (rate === SR && ab.sampleRate === SR) return mono;
+    return resample(mono, ab.sampleRate, SR);
+  }
+  function resample(x, from, to) {
+    const ratio = from / to, n = Math.floor(x.length / ratio), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * ratio), b = Math.min(x.length, Math.floor((i + 1) * ratio));
+      let s = 0;
+      for (let j = a; j < b; j++) s += x[j];
+      out[i] = b > a ? s / (b - a) : x[a] || 0;
+    }
+    return out;
+  }
+  async function getAudio() {
+    const src = S.src;
+    let buf;
+    if (src.kind === 'file') buf = await src.file.arrayBuffer();
+    else if (src.kind === 'url') {
+      const r = await fetch(src.url, { credentials: 'omit' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      buf = await r.arrayBuffer();
+    } else throw new Error('no-audio');
+    return decodeAudio(buf);
+  }
+
+  /* ---------- Japanese captions with the speech model ---------- */
+  async function startAsr(resumeFrom) {
+    if (!S.src || (S.asr && S.asr.running)) return;
+    const sess = S.sess;
+    await devReady;
+    if (sess !== S.sess) return;
+    const w = getAsrWorker();
+    if (!w) { setStatus('This browser can\'t run the speech model. Try a recent Chrome, Edge, Safari or Firefox.'); return; }
+    let model = currentModel();
+    settings.model = model.key; saveSettings();
+    if (!resumeFrom && S.cues.length) {
+      if (!confirm('Replace the captions you have now with new ones from the speech model?')) return;
+      S.cues = []; cuesChanged(true);
+    }
+    S.asr = { running: true, model, startAt: resumeFrom || 0, done: resumeFrom || 0, total: 0, t0: 0, loaded: false };
+    S.decodeFailed = false;
+    renderJaOptions();
+    setStatus('Reading the sound of the video…');
+    setProgress(0, 'Reading the sound…');
+    let audio;
+    try { audio = await getAudio(); }
+    catch (e) {
+      if (sess !== S.sess) return;
+      S.asr = null; setProgress(null);
+      if (S.src.kind === 'url') { S.src.cors = false; notice('The video\'s sound couldn\'t be downloaded from that site.'); }
+      else S.decodeFailed = true;
+      renderJaOptions();
+      return;
+    }
+    if (sess !== S.sess || !S.asr) return;
+    S.asr.total = audio.length / SR;
+    runAsrJob(audio, model, sess);
+  }
+
+  function runAsrJob(audio, model, sess) {
+    const A = S.asr;
+    setStatus('Starting the speech model…');
+    const id = startJob(getAsrWorker(), { type: 'asr', audio, model: model.id, device: model.device, dtype: model.dtype, win: model.win, startAt: A.startAt }, (m) => {
+      if (sess !== S.sess || S.asr !== A) { endJob(id); return; }
+      if (m.type === 'progress') {
+        const frac = m.total ? m.loaded / m.total : 0;
+        setStatus('Downloading the speech model (only the first time)…');
+        setProgress(frac, mb(m.loaded) + (m.total ? ' of ' + mb(m.total) : ''));
+      } else if (m.type === 'loaded') {
+        if (!A.loaded) { A.loaded = true; A.t0 = performance.now(); A.base = A.done; setStatus('Listening and writing captions…'); setProgress(A.done / A.total, 'Starting…'); modelSelectSig = ''; }
+      } else if (m.type === 'asr-part') {
+        addSegments(m.segs);
+        A.done = m.done;
+        const spent = (performance.now() - A.t0) / 1000;
+        const speed = spent > 2 ? (A.done - A.base) / spent : 0;
+        const left = speed > 0 ? (A.total - A.done) / speed : 0;
+        setProgress(A.done / A.total, fmtTime(A.done) + ' of ' + fmtTime(A.total) + (speed > 0 && left > 3 ? ' · about ' + fmtDur(left) + ' left' : ''));
+        setStatus('Writing captions… ' + nLines(S.cues.length) + ' so far. You can watch and translate while it works.');
+        S.asrDone = A.done; scheduleSave();
+      } else if (m.type === 'asr-done') {
+        endJob(id);
+        A.running = false;
+        setProgress(null);
+        S.asr = null;
+        S.asrStopped = m.cancelled ? A.done : 0;
+        S.origin = 'ai:' + model.key;
+        setBadge('AI · ' + model.name.split(': ')[1]);
+        renderJaOptions();       // before the message below, which it would otherwise replace when there are no lines
+        if (m.cancelled) setStatus('Stopped at ' + fmtTime(A.done) + ' of ' + fmtTime(A.total) + '. ' + nLines(S.cues.length) + ' so far.');
+        else if (!S.cues.length) setStatus('The model heard no Japanese speech in this video.');
+        else setStatus('Done: ' + nLines(S.cues.length) + ', made by ' + model.name.split(': ')[1] + '. AI captions can have mistakes, especially names and quiet speech.');
+        renderResume();
+        scheduleSave(true);
+      } else if (m.type === 'error') {
+        endJob(id);
+        S.asr = null; setProgress(null);
+        const fb = model.device === 'webgpu' && m.code !== 'lib' ? wasmVersion(model) : null;
+        if (fb) {
+          toast('The graphics chip didn\'t work for this; using the processor instead.');
+          DEV.webgpu = false; modelSelectSig = '';
+          renderModelSelect().then(() => { $('#ai-model').value = fb.key; startAsr(A.done > A.startAt ? A.done : A.startAt || 0); });
+          return;
+        }
+        renderJaOptions();
+        setStatus(m.code === 'lib' ? 'The speech engine could not be downloaded. Check the connection and try again.'
+          : 'The speech model stopped with an error' + (/fetch|network|Failed to/i.test(m.message) ? ': the model could not be downloaded. Check the connection and try again.' : ' (' + m.message.slice(0, 160) + ').'));
+      }
+    }, [audio.buffer]);
+    A.job = id;
+  }
+
+  function stopAsr(silent) {
+    const A = S.asr;
+    if (!A) return;
+    if (A.job && asrWorker) asrWorker.postMessage({ type: 'cancel', job: A.job });
+    if (silent) { if (A.job) endJob(A.job); S.asr = null; setProgress(null); }
+  }
+
+  function renderResume() {
+    const box = $('#ja-status');
+    if (S.asrStopped && S.src && (S.src.kind === 'file' || S.src.cors)) {
+      const b = el('button', { class: 'link-btn', type: 'button' }, 'Continue from ' + fmtTime(S.asrStopped));
+      b.addEventListener('click', () => { const from = S.asrStopped; S.asrStopped = 0; startAsr(from); });
+      box.append(' ', b);
+    }
+  }
+
+  /* ---------- live: caption what is playing ---------- */
+  let elemAudio = null;     // { ctx, src } for the <video>: made once, kept for the page's life
+  async function startLive() {
+    const mode = $('#live-start').dataset.mode;
+    if (!mode || S.live) return;
+    await devReady;
+    const w = getAsrWorker();
+    if (!w) { setStatus('This browser can\'t run the speech model.'); return; }
+    const model = currentModel();
+    settings.model = model.key; saveSettings();
+    let ctx, source, stream = null;
+    try {
+      if (mode === 'tab') {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+          preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'include'
+        });
+        const track = stream.getAudioTracks()[0];
+        if (!track) { stream.getTracks().forEach((t) => t.stop()); toast('No sound was shared. Choose this tab and turn on "Also share tab audio".'); return; }
+        ctx = new AudioContext();
+        source = ctx.createMediaStreamSource(new MediaStream([track]));
+        track.addEventListener('ended', () => stopLive());
+      } else {
+        if (!elemAudio) {
+          const c = new AudioContext();
+          const s = c.createMediaElementSource($('#video'));
+          s.connect(c.destination);
+          elemAudio = { ctx: c, src: s };
+        }
+        ctx = elemAudio.ctx; source = elemAudio.src;
+      }
+      await ctx.resume();
+      if (!ctx._pcmReady) { await ctx.audioWorklet.addModule('captions-capture.js?v=' + V); ctx._pcmReady = true; }
+    } catch (e) {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      toast(e && e.name === 'NotAllowedError' ? 'Sharing was cancelled.' : 'Listening could not start here.');
+      return;
+    }
+    const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    source.connect(node); node.connect(mute); mute.connect(ctx.destination);
+    const L = { mode, ctx, source, node, mute, stream, model, cur: null, pending: 0, loud: 0.02, sess: S.sess, loaded: false };
+    S.live = L;
+    node.port.onmessage = (e) => onLiveBlock(L, e.data);
+    if (!S.origin) S.origin = 'live:' + model.key;
+    setBadge('AI · live');
+    setStatus(mode === 'tab' ? 'Listening to this tab. Play the video: captions appear a few seconds after the speech.' : 'Listening. Play the video: captions appear a few seconds after the speech.');
+    if (mode === 'element') P.play();
+    renderJaOptions();
+  }
+  function stopLive() {
+    const L = S.live;
+    if (!L) return;
+    S.live = null;
+    try { L.source.disconnect(L.node); } catch (e) { /* ignore */ }
+    try { L.node.disconnect(); L.mute.disconnect(); } catch (e) { /* ignore */ }
+    if (L.stream) { L.stream.getTracks().forEach((t) => t.stop()); try { L.ctx.close(); } catch (e) { /* ignore */ } }
+    if (L.cur) flushLive(L);
+    renderJaOptions();
+    setStatus(S.cues.length ? 'Stopped listening. ' + nLines(S.cues.length) + '.' : 'Stopped listening.');
+    scheduleSave(true);
+  }
+  function onLiveBlock(L, pcm) {
+    if (S.live !== L || L.sess !== S.sess) return;
+    const dur = pcm.length / SR;
+    let e = 0;
+    for (let i = 0; i < pcm.length; i++) e += pcm[i] * pcm[i];
+    e = Math.sqrt(e / pcm.length);
+    L.loud = Math.max(e, L.loud * 0.995);
+    if (P.paused()) { if (L.cur) flushLive(L); return; }
+    const rate = P.rate();
+    const startT = P.time() - dur * rate;
+    if (L.cur) {
+      const expected = L.cur.start + (L.cur.n / SR) * L.cur.rate;
+      if (Math.abs(startT - expected) > 1.5 || rate !== L.cur.rate) flushLive(L);
+    }
+    if (!L.cur) L.cur = { start: Math.max(0, startT), rate, parts: [], n: 0, quiet: 0, peak: 0 };
+    const c = L.cur;
+    c.parts.push(pcm); c.n += pcm.length; c.peak = Math.max(c.peak, e);
+    c.quiet = e < Math.max(0.004, L.loud * 0.12) ? c.quiet + dur : 0;
+    const len = c.n / SR;
+    if ((len >= 5 && c.quiet >= 0.35) || len >= 18) flushLive(L);
+  }
+  function flushLive(L) {
+    const c = L.cur;
+    L.cur = null;
+    if (!c || c.n < SR * 0.8 || c.peak < Math.max(0.004, L.loud * 0.12)) return;
+    const s = c.start, e = c.start + (c.n / SR) * c.rate;
+    if (coveredRatio(s, e) > 0.7) return;               // already captioned (for example after going back)
+    const audio = new Float32Array(c.n);
+    let at = 0;
+    for (const p of c.parts) { audio.set(p, at); at += p.length; }
+    L.pending++;
+    const model = L.model;
+    const sess = L.sess;
+    const id = startJob(getAsrWorker(), { type: 'asr', audio, model: model.id, device: model.device, dtype: model.dtype, win: [25, 29.5], offset: s, rate: c.rate }, (m) => {
+      if (sess !== S.sess) { endJob(id); return; }
+      if (m.type === 'progress') { setProgress(m.total ? m.loaded / m.total : 0, 'Downloading the speech model: ' + mb(m.loaded) + (m.total ? ' of ' + mb(m.total) : '')); }
+      else if (m.type === 'loaded') { if (!L.loaded) { L.loaded = true; setProgress(null); } }
+      else if (m.type === 'asr-part') addSegments(m.segs, { from: s, to: e });
+      else if (m.type === 'asr-done' || m.type === 'error') {
+        endJob(id); L.pending--;
+        if (m.type === 'error') {
+          if (m.code === 'lib') toast('The speech engine could not be downloaded. Check the connection.');
+          else if (model.device === 'webgpu' && wasmVersion(model)) { L.model = wasmVersion(model); DEV.webgpu = false; modelSelectSig = ''; }
+          else toast('The speech model stopped with an error.');
+        }
+        if (S.live === L) setStatus('Listening… ' + nLines(S.cues.length) + ' so far' + (L.pending > 1 ? ' (catching up)' : '') + '.');
+        scheduleSave();
+      }
+    }, [audio.buffer]);
+  }
+  function coveredRatio(a, b) {
+    if (b <= a) return 1;
+    let cov = 0;
+    for (const c of S.cues) { if (c.e <= a) continue; if (c.s >= b) break; cov += Math.min(b, c.e) - Math.max(a, c.s); }
+    return cov / (b - a);
+  }
+
+  /* ---------- YouTube's own captions ---------- */
+  async function tryYouTubeCaptions(quiet) {
+    const src = S.src;
+    if (!src || src.kind !== 'yt') return false;
+    const sess = S.sess;
+    const btn = $('#yt-own');
+    btn.disabled = true;
+    if (!quiet) setStatus('Asking YouTube for this video\'s Japanese captions…');
+    const tries = ['lang=ja&fmt=json3', 'lang=ja&kind=asr&fmt=json3', 'lang=ja-JP&fmt=json3'];
+    let got = null;
+    for (const q of tries) {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 8000);
+        const r = await fetch('https://www.youtube.com/api/timedtext?v=' + encodeURIComponent(src.ytId) + '&' + q, { credentials: 'omit', signal: ctl.signal });
+        clearTimeout(timer);
+        if (!r.ok) continue;
+        const text = await r.text();
+        if (!text.trim()) continue;
+        const cues = parseJson3(JSON.parse(text));
+        if (cues.length) { got = { cues, asr: /asr/.test(q) }; break; }
+      } catch (e) { /* blocked or empty: try the next */ }
+    }
+    if (sess !== S.sess) return false;
+    btn.disabled = false;
+    if (got) {
+      setCues(got.cues, got.asr ? 'youtube-asr' : 'youtube');
+      setBadge(got.asr ? 'YouTube auto captions' : 'YouTube captions');
+      setStatus('Loaded ' + nLines(S.cues.length) + ' from the video\'s own ' + (got.asr ? 'automatic ' : '') + 'Japanese captions.');
+      return true;
+    }
+    if (!quiet) { setStatus('YouTube didn\'t share this video\'s captions with this page (it often blocks this). Paste the transcript instead, or use the other options.'); }
+    $('#yt-own-note').textContent = 'YouTube didn\'t share captions for this video with this page. Pasting the transcript works for any video that has captions.';
+    return false;
+  }
+  function parseJson3(j) {
+    const out = [];
+    for (const ev of (j && j.events) || []) {
+      if (!ev.segs) continue;
+      const text = ev.segs.map((s) => s.utf8 || '').join('').replace(/\s*\n\s*/g, ' ').trim();
+      if (!text) continue;
+      const s = (ev.tStartMs || 0) / 1000, e = s + (ev.dDurationMs || 2000) / 1000;
+      out.push({ s, e, text });
+    }
+    out.sort((a, b) => a.s - b.s);
+    for (let i = 0; i < out.length - 1; i++) if (out[i].e > out[i + 1].s) out[i].e = Math.max(out[i].s + 0.3, out[i + 1].s);
+    return out;
+  }
+
+  /* ---------- subtitle files and pasted transcripts ---------- */
+  function parseClock(t) {
+    const m = String(t).trim().replace(',', '.').match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/);
+    if (!m) return NaN;
+    return (Number(m[1]) || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  }
+  function parseSubs(text) {
+    text = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+    const out = [], untimed = [];
+    if (/-->/.test(text)) {
+      for (const block of text.split(/\n\s*\n/)) {
+        const lines = block.split('\n');
+        const i = lines.findIndex((l) => l.includes('-->'));
+        if (i < 0) continue;
+        const [a, b] = lines[i].split('-->');
+        const s = parseClock(a), e = parseClock(String(b || '').trim().split(/\s+/)[0]);
+        const t = lines.slice(i + 1).join(' ').replace(/<[^>]*>/g, '').replace(/\{\\[^}]*\}/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+        if (t && isFinite(s) && isFinite(e)) out.push({ s, e: Math.max(e, s + 0.3), text: t });
+      }
+    } else {
+      const RE_T = /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/;
+      const RE_TS = /^((?:\d{1,2}:)?\d{1,2}:\d{2})\s+(.+)$/;
+      const RE_LABEL = /^\d+\s*(秒|分|時間|seconds?|minutes?|hours?)(\s*\d+\s*(秒|分|seconds?|minutes?))*$/i;
+      let cur = null;
+      for (const raw of text.split('\n')) {
+        const l = raw.trim();
+        if (!l || RE_LABEL.test(l)) continue;
+        let m;
+        if (RE_T.test(l)) { cur = { s: parseClock(l), parts: [] }; out.push(cur); continue; }
+        if ((m = l.match(RE_TS))) { cur = { s: parseClock(m[1]), parts: [m[2]] }; out.push(cur); continue; }
+        if (cur) cur.parts.push(l); else untimed.push(l);
+      }
+      for (let i = 0; i < out.length; i++) {
+        const c = out[i];
+        c.text = c.parts.join(' ').trim();
+        delete c.parts;
+        const next = out[i + 1];
+        const say = clamp(c.text.length * 0.4, 4, 12);
+        c.e = next ? Math.max(c.s + 0.5, Math.min(next.s, c.s + say)) : c.s + clamp(c.text.length * 0.18, 1.5, 8);
+      }
+      for (let i = out.length - 1; i >= 0; i--) if (!out[i].text) out.splice(i, 1);
+    }
+    out.sort((a, b) => a.s - b.s);
+    return { cues: out, untimed };
+  }
+  function useSubtitleText(text, origin, label) {
+    const { cues, untimed } = parseSubs(text);
+    if (!cues.length) {
+      toast(untimed.length ? 'These lines have no times, so they can\'t follow the video. Copy them with their times.' : 'No captions found in that text.');
+      return false;
+    }
+    if (S.cues.length && !confirm('Replace the captions you have now?')) return false;
+    stopAsr(true);
+    setCues(cues, origin);
+    setBadge(label);
+    setStatus('Loaded ' + nLines(S.cues.length) + (origin === 'paste' ? ' from the pasted transcript.' : ' from the subtitle file.'));
+    return true;
+  }
+  function loadSubtitleFile(file) {
+    const r = new FileReader();
+    r.onload = () => useSubtitleText(String(r.result || ''), 'file', 'Subtitle file');
+    r.onerror = () => toast('That file could not be read.');
+    r.readAsText(file);
+  }
+
+  /* ---------- cues ---------- */
+  const MAXC = 32;
+  function normJa(t) {
+    return String(t || '').replace(/\s+/g, ' ').trim().replace(/([^\x00-\x7F]) (?=[^\x00-\x7F])/g, '$1　');
+  }
+  function splitText(text) {
+    if (text.length <= MAXC) return [text];
+    let parts = text.match(/[^。！？!?]+[。！？!?]*[」』）)]*|[。！？!?]+/g) || [text];
+    parts = parts.map((p) => p.trim()).filter(Boolean);
+    const merged = [];
+    for (const p of parts) {
+      if (merged.length && (p.length < 5 || merged[merged.length - 1].length < 5) && merged[merged.length - 1].length + p.length <= MAXC) merged[merged.length - 1] += p;
+      else merged.push(p);
+    }
+    const out = [];
+    for (const p of merged) out.push(...halve(p));
+    return out;
+  }
+  function halve(p) {
+    if (p.length <= MAXC) return [p];
+    const mid = p.length / 2;
+    let best = -1, bestScore = Infinity;
+    for (let i = 4; i < p.length - 4; i++) {
+      const ch = p[i - 1], nx = p[i];
+      let pen;
+      if (/[、，,　 ]/.test(ch)) pen = 0;
+      else if (/[はがをにでともへ]/.test(ch) && /[一-鿿ァ-ヶ]/.test(nx)) pen = 4;
+      else if (/[てたけどからので]/.test(ch) && /[一-鿿ァ-ヶ]/.test(nx)) pen = 6;
+      else if (/[ぁ-ゖ]/.test(ch) && /[一-鿿ァ-ヶ]/.test(nx)) pen = 10;
+      else continue;
+      const score = pen + Math.abs(i - mid) * 0.6;
+      if (score < bestScore) { bestScore = score; best = i; }
+    }
+    if (best < 0) best = Math.round(mid);
+    return [...halve(p.slice(0, best).trim()), ...halve(p.slice(best).trim())];
+  }
+  function splitSeg(g) {
+    const text = normJa(g.text);
+    const pieces = splitText(text).filter(Boolean);
+    if (pieces.length <= 1) return [{ s: g.s, e: g.e, text }];
+    const total = pieces.reduce((a, p) => a + p.length, 0);
+    const out = [];
+    let t = g.s;
+    for (const p of pieces) {
+      const d = (g.e - g.s) * (p.length / total);
+      out.push({ s: t, e: t + d, text: p });
+      t += d;
+    }
+    return out;
+  }
+  function fixOverlaps() {
+    const c = S.cues;
+    for (let i = 0; i < c.length - 1; i++) if (c[i].e > c[i + 1].s) c[i].e = Math.max(c[i].s + 0.2, c[i + 1].s);
+  }
+  function addSegments(segs, range) {
+    const fresh = [];
+    for (const g of segs || []) for (const p of splitSeg(g)) if (p.text) fresh.push(makeCue(p.s, p.e, p.text));
+    if (!fresh.length) return;
+    if (range) S.cues = S.cues.filter((c) => c.e <= range.from + 0.1 || c.s >= range.to - 0.1);
+    S.cues = S.cues.concat(fresh).sort((a, b) => a.s - b.s);
+    fixOverlaps();
+    cuesChanged();
+  }
+  function setCues(list, origin) {
+    S.cues = [];
+    for (const g of list) for (const p of splitSeg(g)) if (p.text) S.cues.push(makeCue(p.s, p.e, p.text, g.tr ? Object.assign({}, g.tr) : null));
+    S.cues.sort((a, b) => a.s - b.s);
+    fixOverlaps();
+    S.origin = origin || S.origin;
+    S.asrStopped = 0;
+    cuesChanged(true);
+    scheduleSave(true);
+  }
+  function findCue(t) {
+    const c = S.cues;
+    let lo = 0, hi = c.length - 1, at = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (c[mid].s <= t + 0.05) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+    if (at < 0) return -1;
+    const cue = c[at], next = c[at + 1];
+    const hold = next ? Math.min(1.2, Math.max(0, next.s - cue.e)) : 1.2;
+    return t <= cue.e + hold ? at : -1;
+  }
+
+  let cuesTimer = null;
+  function cuesChanged(now) {
+    S.active = -1;
+    const run = () => {
+      cuesTimer = null;
+      renderCues();
+      tick(true);
+      $('#ja-clear').hidden = !S.cues.length;
+      $('#export-btn').disabled = !S.cues.length;
+      if (S.cues.length && settings.furi) ensureFurigana();
+      kickTranslations();
+      syncTextTrack();
+    };
+    if (now) { clearTimeout(cuesTimer); run(); }
+    else if (!cuesTimer) cuesTimer = setTimeout(run, 120);
+  }
+
+  /* ---------- furigana ---------- */
+  const RE_KANJI = /[一-鿿㐀-䶿々〆ヶ]/;
+  const FIXED = { 一人: 'ひとり', 二人: 'ふたり', 一つ: 'ひとつ', 二つ: 'ふたつ', 三つ: 'みっつ', 四つ: 'よっつ', 五つ: 'いつつ', 六つ: 'むっつ', 七つ: 'ななつ', 八つ: 'やっつ', 九つ: 'ここのつ', 二十歳: 'はたち', 一日中: 'いちにちじゅう', 今日: 'きょう', 明日: 'あした', 昨日: 'きのう' };
+  const RE_FIXED = new RegExp('(' + Object.keys(FIXED).sort((a, b) => b.length - a.length).join('|') + ')');
+  const furi = { tokenizer: null, promise: null };
+  function loadTokenizer() {
+    if (furi.promise) return furi.promise;
+    furi.promise = new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/kuromoji/kuromoji.js';
+      s.onerror = () => resolve(false);
+      s.onload = () => {
+        try { window.kuromoji.builder({ dicPath: 'vendor/kuromoji/dict/' }).build((err, tk) => { furi.tokenizer = err ? null : tk; resolve(!err && !!tk); }); }
+        catch (e) { resolve(false); }
+      };
+      document.head.appendChild(s);
+    });
+    return furi.promise;
+  }
+  function ensureFurigana() {
+    if (furi.tokenizer) return;
+    loadTokenizer().then((ok) => { if (ok) { S.cues.forEach((c) => { c._segs = null; }); redrawJa(); } });
+  }
+  function alignReading(surface, reading) {
+    const runs = surface.match(/[一-鿿㐀-䶿々〆ヶ]+|[^一-鿿㐀-䶿々〆ヶ]+/g) || [];
+    const isKanji = (r) => RE_KANJI.test(r[0]);
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = reading.match(new RegExp('^' + runs.map((r) => (isKanji(r) ? '(.+)' : esc(toHira(r)))).join('') + '$'));
+    if (!m) return [{ t: surface, r: reading }];
+    let g = 1;
+    return runs.map((r) => ({ t: r, r: isKanji(r) ? m[g++] : '' }));
+  }
+  function segsFor(text) {
+    const segs = [];
+    for (const chunk of text.split(RE_FIXED)) {
+      if (!chunk) continue;
+      if (FIXED[chunk]) { segs.push(...alignReading(chunk, FIXED[chunk])); continue; }
+      let pos = 0;
+      for (const tk of furi.tokenizer.tokenize(chunk)) {
+        const at = chunk.indexOf(tk.surface_form, pos);
+        if (at < 0) continue;
+        if (at > pos) segs.push({ t: chunk.slice(pos, at), r: '' });
+        const rd = tk.reading && tk.reading !== '*' ? toHira(tk.reading) : '';
+        if (rd && RE_KANJI.test(tk.surface_form)) segs.push(...alignReading(tk.surface_form, rd));
+        else segs.push({ t: tk.surface_form, r: '' });
+        pos = at + tk.surface_form.length;
+      }
+      if (pos < chunk.length) segs.push({ t: chunk.slice(pos), r: '' });
+    }
+    return segs;
+  }
+  function fillJa(node, cue) {
+    node.textContent = '';
+    if (settings.furi && furi.tokenizer) {
+      if (cue._segs === undefined || cue._segs === null || cue._segsFor !== cue.ja) {
+        try { cue._segs = segsFor(cue.ja); cue._segsFor = cue.ja; } catch (e) { cue._segs = false; }
+      }
+      if (cue._segs) {
+        for (const s of cue._segs) {
+          if (s.r) { const rb = el('ruby'); rb.append(s.t); rb.appendChild(el('rt', null, s.r)); node.appendChild(rb); }
+          else node.append(s.t);
+        }
+        return;
+      }
+    }
+    node.textContent = cue.ja;
+  }
+  function wordsOf(text) {
+    if (!furi.tokenizer) return [];
+    const out = [];
+    for (const tk of furi.tokenizer.tokenize(text)) {
+      const pos = tk.pos, d1 = tk.pos_detail_1;
+      if (!/^(名詞|動詞|形容詞|副詞|連体詞|感動詞)$/.test(pos)) continue;
+      if (/^(非自立|数|接尾|代名詞)$/.test(d1)) continue;
+      const base = tk.basic_form && tk.basic_form !== '*' ? tk.basic_form : tk.surface_form;
+      if (!/[぀-ヿ一-鿿]/.test(base) || base.length < 1 || /^[ぁ-ゖ]$/.test(base)) continue;
+      if (!out.includes(base)) out.push(base);
+    }
+    return out;
+  }
+
+  /* ---------- drawing the captions ---------- */
+  function placeCaptions() {
+    const stage = $('#stage'), cap = $('#cap');
+    const fs = stage.classList.contains('fs');
+    const over = fs || settings.pos === 'over';
+    stage.classList.toggle('over', over);
+    if (over && cap.parentNode !== $('#player-box')) $('#player-box').appendChild(cap);
+    if (!over && cap.parentNode !== stage) stage.insertBefore(cap, $('#stage-tools'));
+    $('#pos-btn').textContent = settings.pos === 'over' ? 'Under video' : 'On video';
+    $('#pos-btn').hidden = fs;
+    stage.style.setProperty('--cap-size', String(settings.size));
+    stage.style.setProperty('--cap-lines', String((settings.showJa ? 1 : 0) + settings.langs.length));
+    $('#furi-btn').setAttribute('aria-pressed', String(!!settings.furi));
+    $('#ja-btn').setAttribute('aria-pressed', String(!!settings.showJa));
+    $('#fs-btn').textContent = fs ? 'Exit full screen' : 'Full screen';
+  }
+  // One translated line; while a language is still being worked on its missing lines show "…", otherwise nothing.
+  function trLine(cls, cue, lang, withTag) {
+    const L = LANG[lang] || {};
+    const t = cue.tr && cue.tr[lang];
+    const st = TR[lang];
+    const busy = st && (st.state === 'working' || st.state === 'loading') && !st.failed.has(cue.id);
+    if (!t && !busy) return null;
+    const p = el('p', { class: cls + (t ? '' : ' pending'), lang, dir: L.rtl ? 'rtl' : null });
+    if (withTag) p.appendChild(el('b', { class: 'tag', lang: 'und' }, tagOf(lang)));
+    p.append(t || '…');
+    return p;
+  }
+  function drawCap() {
+    const cap = $('#cap');
+    const cue = S.cues[S.active];
+    cap.textContent = '';
+    cap.classList.toggle('blank', !cue);
+    if (!cue) return;
+    if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, cue); cap.appendChild(p); }
+    const many = settings.langs.length > 1;
+    for (const lang of settings.langs) { const p = trLine('cap-tr', cue, lang, many); if (p) cap.appendChild(p); }
+  }
+
+  // The transcript list: one row per line, reused between redraws.
+  const liById = new Map();
+  function cueRow(cue) {
+    const li = el('li', { class: 'cue', 'data-id': String(cue.id) });
+    const time = el('button', { class: 'cue-time', type: 'button', 'aria-label': 'Play from ' + fmtTime(cue.s) }, fmtTime(cue.s));
+    const body = el('div', { class: 'cue-body' });
+    const look = el('button', { class: 'cue-look', type: 'button', 'aria-label': 'Look up the words in this line', title: 'Look up words' });
+    look.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg>';
+    li.append(time, body, look);
+    fillRow(li, cue);
+    return li;
+  }
+  function fillRow(li, cue) {
+    const body = li.querySelector('.cue-body');
+    body.textContent = '';
+    const ja = el('p', { class: 'cue-ja', lang: 'ja' });
+    fillJa(ja, cue);
+    body.appendChild(ja);
+    for (const lang of settings.langs) { const p = trLine('cue-tr', cue, lang, true); if (p) body.appendChild(p); }
+    li._ja = cue.ja; li._sig = trSig(cue);
+  }
+  const trSig = (cue) => settings.langs.map((l) => l + ':' + ((cue.tr && cue.tr[l]) || '') + ':' + (TR[l] ? TR[l].state : '')).join('|') + '|' + settings.furi + !!furi.tokenizer;
+  function renderCues() {
+    const list = $('#cues');
+    const seen = new Set();
+    const rows = S.cues.map((cue) => {
+      seen.add(cue.id);
+      let li = liById.get(cue.id);
+      if (!li) { li = cueRow(cue); liById.set(cue.id, li); }
+      else if (li._ja !== cue.ja || li._sig !== trSig(cue)) fillRow(li, cue);
+      li.querySelector('.cue-time').textContent = fmtTime(cue.s);
+      return li;
+    });
+    for (const id of Array.from(liById.keys())) if (!seen.has(id)) liById.delete(id);
+    list.replaceChildren(...rows);
+    $('#cues-empty').hidden = !!S.cues.length;
+    markActive(true);
+  }
+  function redrawJa() {
+    for (const cue of S.cues) { const li = liById.get(cue.id); if (li) fillRow(li, cue); }
+    drawCap();
+  }
+  function redrawCue(cue) {
+    const li = liById.get(cue.id);
+    if (li && li._sig !== trSig(cue)) fillRow(li, cue);
+    if (S.cues[S.active] === cue) drawCap();
+  }
+  function markActive(force) {
+    const list = $('#cues');
+    const prev = list.querySelector('.cue.now');
+    const cue = S.cues[S.active];
+    const li = cue ? liById.get(cue.id) : null;
+    if (prev && prev !== li) prev.classList.remove('now');
+    if (!li) return;
+    if (!li.classList.contains('now') || force) {
+      li.classList.add('now');
+      if (settings.follow && Date.now() > S.followHoldUntil && list.scrollHeight > list.clientHeight) {
+        const top = li.offsetTop - list.clientHeight * 0.3;
+        list.scrollTo({ top: Math.max(0, top), behavior: force ? 'auto' : 'smooth' });
+      }
+    }
+  }
+
+  function tick(force) {
+    if (!P.kind) return;
+    const t = P.time();
+    if (S.playUntil != null && t >= S.playUntil) { S.playUntil = null; P.pause(); }
+    const i = findCue(t);
+    if (i !== S.active || force) {
+      S.active = i;
+      drawCap();
+      markActive(false);
+    }
+  }
+  setInterval(() => { if (P.kind && !document.hidden) tick(false); }, 90);
+
+  /* ---------- the <video> element's own subtitle track (for the phone's full screen player) ---------- */
+  let track = null, trackTimer = null;
+  function syncTextTrack() {
+    clearTimeout(trackTimer);
+    trackTimer = setTimeout(() => {
+      const v = $('#video');
+      if (!window.VTTCue || !v.addTextTrack) return;
+      if (!track) { track = v.addTextTrack('subtitles', 'Captions', 'ja'); track.mode = 'hidden'; }
+      while (track.cues && track.cues.length) track.removeCue(track.cues[0]);
+      if (P.kind !== 'video') return;
+      for (const c of S.cues) {
+        const lines = [];
+        if (settings.showJa) lines.push(c.ja);
+        for (const l of settings.langs) if (c.tr && c.tr[l]) lines.push(c.tr[l]);
+        if (lines.length) try { track.addCue(new VTTCue(c.s, Math.max(c.e, c.s + 0.3), lines.join('\n'))); } catch (e) { /* ignore */ }
+      }
+    }, 600);
+  }
+  function nativeFullscreen(on) { if (track) track.mode = on ? 'showing' : 'hidden'; }
+
+  /* ---------- translation ---------- */
+  const TR = {};       // lang -> { engine, state, msg, stop, failed:Set, running }
+  function trState(lang) {
+    if (!TR[lang]) TR[lang] = { engine: '', state: 'idle', msg: '', stop: false, failed: new Set(), running: false, again: false };
+    return TR[lang];
+  }
+  const hasBuiltin = () => 'Translator' in self;
+  async function builtinAvailability(lang) {
+    if (!hasBuiltin()) return 'unavailable';
+    try { return await self.Translator.availability({ sourceLanguage: 'ja', targetLanguage: lang }); } catch (e) { return 'unavailable'; }
+  }
+  async function pickEngine(lang) {
+    const want = settings.engine;
+    if (want === 'online' || want === 'local') return want;
+    const av = await builtinAvailability(lang);
+    if (av !== 'unavailable') return 'builtin';
+    return want === 'builtin' ? 'none' : 'online';
+  }
+  function engineName(e) { return { builtin: 'Chrome built-in', online: 'MyMemory (online)', local: 'On this device', none: '' }[e] || ''; }
+
+  function nextTodo(lang, st) {
+    const c = S.cues;
+    if (!c.length) return null;
+    const start = Math.max(0, S.active >= 0 ? S.active : findNear(P.time()));
+    for (let k = 0; k < c.length; k++) {
+      const cue = c[(start + k) % c.length];
+      if (!(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id)) return cue;
+    }
+    return null;
+  }
+  function findNear(t) {
+    const c = S.cues;
+    for (let i = 0; i < c.length; i++) if (c[i].e >= t) return i;
+    return 0;
+  }
+  function countDone(lang) { let n = 0; for (const c of S.cues) if (c.tr && c.tr[lang]) n++; return n; }
+
+  function kickTranslations() {
+    for (const lang of settings.langs) runLang(lang);
+    renderTrStatus();
+  }
+
+  async function runLang(lang, fromClick) {
+    const st = trState(lang);
+    if (st.running) { st.again = true; return; }
+    if (!S.cues.length || !settings.langs.includes(lang)) return;
+    if (!nextTodo(lang, st)) { st.state = 'done'; renderTrStatus(); return; }
+    if (st.state === 'quota' && !fromClick) return;
+    if (st.state === 'click' && !fromClick) return;
+    st.running = true; st.stop = false;
+    const sess = S.sess;
+    try {
+      do {
+        st.again = false;
+        const engine = await pickEngine(lang);
+        st.engine = engine;
+        if (engine === 'none') { st.state = 'error'; st.msg = 'Chrome\'s built-in translator doesn\'t offer this language here. Choose another translator.'; break; }
+        if (engine === 'builtin') await loopBuiltin(lang, st, sess, fromClick);
+        else if (engine === 'online') await loopOnline(lang, st, sess);
+        else if (engine === 'local') await loopLocal(lang, st, sess);
+        fromClick = false;
+      } while (st.again && !st.stop && sess === S.sess && settings.langs.includes(lang) && st.state !== 'quota' && st.state !== 'click' && st.state !== 'error');
+    } finally {
+      st.running = false;
+      if (st.state === 'working' || st.state === 'loading') st.state = nextTodo(lang, st) ? 'idle' : 'done';
+      renderTrStatus();
+      redrawTr(lang);
+    }
+  }
+  function active(lang, st, sess, engine) { return !st.stop && sess === S.sess && settings.langs.includes(lang) && st.engine === engine && settings.engine === st.want; }
+  // "light, light, light, light" -> "light, light": a translator stuck on one word.
+  const tidy = (t) => String(t || '').replace(/(\S+?)([,，、]?\s*\1){3,}/gu, '$1$2').replace(/\s+/g, ' ').trim();
+  function onTranslated(cue, lang) {
+    if (cue.tr[lang]) cue.tr[lang] = tidy(cue.tr[lang]);
+    redrawCue(cue);
+    renderTrStatusSoon();
+    scheduleSave();
+    syncTextTrack();
+  }
+  function redrawTr(lang) {
+    for (const cue of S.cues) redrawCue(cue);
+  }
+
+  // Chrome's translator: private and fast, but downloading a language needs a tap.
+  async function loopBuiltin(lang, st, sess, fromClick) {
+    st.want = settings.engine;
+    if (!st.translator) {
+      const av = await builtinAvailability(lang);
+      const act = navigator.userActivation ? navigator.userActivation.isActive : !!fromClick;
+      if (av !== 'available' && !act) { st.state = 'click'; st.msg = 'Chrome needs to download its ' + LANG[lang].e + ' translator. Press Start.'; return; }
+      st.state = 'loading'; st.msg = av === 'available' ? '' : 'Downloading Chrome\'s translator…';
+      renderTrStatus();
+      try {
+        st.translator = await self.Translator.create({
+          sourceLanguage: 'ja', targetLanguage: lang,
+          monitor(m) { m.addEventListener('downloadprogress', (e) => { st.msg = 'Downloading Chrome\'s translator: ' + Math.round((e.loaded || 0) * 100) + '%'; renderTrStatusSoon(); }); }
+        });
+      } catch (e) {
+        if (e && e.name === 'NotAllowedError') { st.state = 'click'; st.msg = 'Press Start to download Chrome\'s translator.'; return; }
+        st.engine = 'online';
+        if (settings.engine === 'auto') return loopOnline(lang, st, sess);
+        st.state = 'error'; st.msg = 'Chrome\'s translator could not start here.'; return;
+      }
+    }
+    st.state = 'working'; st.msg = '';
+    renderTrStatus();
+    let cue;
+    while (active(lang, st, sess, 'builtin') && (cue = nextTodo(lang, st))) {
+      try { cue.tr[lang] = String(await st.translator.translate(cue.ja)).trim(); }
+      catch (e) { st.failed.add(cue.id); }
+      onTranslated(cue, lang);
+    }
+  }
+
+  // MyMemory: free, no key, but it gets the caption text and has a daily limit.
+  const decodeEntities = (s) => { const d = new DOMParser().parseFromString('<!doctype html><body>' + s, 'text/html'); return d.body.textContent || ''; };
+  async function myMemory(text, lang) {
+    const L = LANG[lang];
+    const pieces = [];
+    let cur = '';
+    for (const part of text.match(/[^。！？!?]+[。！？!?]*|[。！？!?]+/g) || [text]) {
+      if ((cur + part).length > 150 && cur) { pieces.push(cur); cur = ''; }
+      cur += part;
+    }
+    if (cur) pieces.push(cur);
+    const out = [];
+    for (const q of pieces) {
+      let url = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(q.slice(0, 160)) + '&langpair=ja|' + encodeURIComponent(L.mm || L.c);
+      if (settings.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(settings.email)) url += '&de=' + encodeURIComponent(settings.email);
+      const r = await fetch(url, { credentials: 'omit' });
+      let j = null;
+      try { j = await r.json(); } catch (e) { j = null; }
+      const status = Number(j && j.responseStatus);
+      const t = (j && j.responseData && j.responseData.translatedText) || '';
+      if (r.status === 429 || status === 429 || /MYMEMORY WARNING|USED ALL AVAILABLE FREE/i.test(t)) { const e = new Error('quota'); e.quota = true; throw e; }
+      if (!r.ok || status !== 200 || !t) { const e = new Error((j && j.responseDetails) || 'error ' + r.status); e.bad = /INVALID|NOT SUPPORTED|LANGUAGE/i.test(String(j && j.responseDetails)); throw e; }
+      out.push(decodeEntities(t).trim());
+    }
+    return out.join(' ');
+  }
+  async function loopOnline(lang, st, sess) {
+    st.want = settings.engine; st.engine = 'online';
+    st.state = 'working'; st.msg = '';
+    renderTrStatus();
+    let cue, errors = 0;
+    while (active(lang, st, sess, 'online') && (cue = nextTodo(lang, st))) {
+      try {
+        cue.tr[lang] = await myMemory(cue.ja, lang);
+        errors = 0;
+        onTranslated(cue, lang);
+      } catch (e) {
+        if (e.quota) { st.state = 'quota'; st.msg = 'MyMemory\'s free limit for today is used up. Try "AI model on this device", add an email below, or come back tomorrow.'; $('#mm-email-row').hidden = false; return; }
+        if (e.bad) { st.state = 'error'; st.msg = 'MyMemory doesn\'t translate Japanese into ' + LANG[lang].e + '. Try "AI model on this device".'; return; }
+        errors++;
+        if (errors >= 3) { st.state = 'error'; st.msg = 'The online translator isn\'t answering. Check the connection and press Retry.'; return; }
+        await sleep(1500 * errors);
+        continue;
+      }
+      await sleep(120);
+    }
+  }
+
+  // Models in this browser: OPUS-MT for English, NLLB-200 for every other language.
+  function localModel(lang) {
+    if (lang === 'en') return { id: 'Xenova/opus-mt-ja-en', dtype: 'q8', mb: 110 };
+    return { id: 'Xenova/nllb-200-distilled-600M', dtype: 'q8', mb: 900, src: 'jpn_Jpan', tgt: LANG[lang].nllb };
+  }
+  function mtBatch(items, m, onPart, onProgress) {
+    return new Promise((resolve, reject) => {
+      const w = getMtWorker();
+      if (!w) { reject(new Error('worker')); return; }
+      const id = startJob(w, { type: 'mt', items, model: m.id, device: 'wasm', dtype: m.dtype, src_lang: m.src, tgt_lang: m.tgt }, (msg) => {
+        if (msg.type === 'progress') onProgress(msg);
+        else if (msg.type === 'mt-part') onPart(msg);
+        else if (msg.type === 'mt-done') { endJob(id); resolve(); }
+        else if (msg.type === 'error') { endJob(id); reject(new Error(msg.message)); }
+      });
+    });
+  }
+  async function loopLocal(lang, st, sess) {
+    st.want = settings.engine; st.engine = 'local';
+    const m = localModel(lang);
+    st.state = 'loading'; st.msg = 'Starting the translation model…';
+    renderTrStatus();
+    while (active(lang, st, sess, 'local')) {
+      const batch = [];
+      const taken = new Set();
+      let cue;
+      while (batch.length < 4 && (cue = nextTodoExcept(lang, st, taken))) { taken.add(cue.id); batch.push(cue); }
+      if (!batch.length) break;
+      const byId = new Map(batch.map((c) => [c.id, c]));
+      try {
+        await mtBatch(batch.map((c) => ({ id: c.id, text: c.ja })), m, (msg) => {
+          const c = byId.get(msg.id);
+          if (!c) return;
+          if (msg.text) c.tr[lang] = msg.text; else st.failed.add(c.id);
+          if (st.state !== 'working') { st.state = 'working'; st.msg = ''; }
+          onTranslated(c, lang);
+        }, (p) => {
+          st.state = 'loading';
+          st.msg = 'Downloading the translation model (only the first time): ' + mb(p.loaded) + (p.total ? ' of ' + mb(p.total) : '');
+          renderTrStatusSoon();
+        });
+      } catch (e) {
+        st.state = 'error';
+        st.detail = String(e.message || e);
+        st.msg = /fetch|network|Failed|locate|404|load|download/i.test(st.detail)
+          ? 'The translation model could not be downloaded. Check the connection and press Retry.'
+          : /memory|allocat|RangeError/i.test(st.detail)
+            ? 'This device ran out of memory for the translation model. Try "Automatic" or "Free online translator" instead.'
+            : 'The translation model stopped with an error (' + st.detail.slice(0, 120) + ').';
+        return;
+      }
+    }
+  }
+  function nextTodoExcept(lang, st, taken) {
+    const c = S.cues;
+    const start = Math.max(0, S.active >= 0 ? S.active : findNear(P.time()));
+    for (let k = 0; k < c.length; k++) {
+      const cue = c[(start + k) % c.length];
+      if (!(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id) && !taken.has(cue.id)) return cue;
+    }
+    return null;
+  }
+
+  let trStatusTimer = null;
+  function renderTrStatusSoon() { if (!trStatusTimer) trStatusTimer = setTimeout(() => { trStatusTimer = null; renderTrStatus(); }, 250); }
+  function renderTrStatus() {
+    const ul = $('#tr-status');
+    ul.textContent = '';
+    for (const lang of settings.langs) {
+      const st = trState(lang);
+      const done = countDone(lang), total = S.cues.length;
+      const li = el('li', { class: 'tr-row' });
+      li.appendChild(el('span', { class: 'tr-name', lang }, nameOf(lang)));
+      if (st.engine && st.engine !== 'none') li.appendChild(el('span', { class: 'tr-engine' }, engineName(st.engine)));
+      if (total) li.appendChild(el('span', { class: 'tr-count' }, done + ' / ' + total + (done === total ? ' ✓' : '')));
+      const acts = el('span', { class: 'tr-acts' });
+      if (st.state === 'click') {
+        const b = el('button', { class: 'btn btn-small btn-primary', type: 'button' }, 'Start');
+        b.addEventListener('click', () => { st.state = 'idle'; runLang(lang, true); });
+        acts.appendChild(b);
+      } else if ((st.state === 'error' || st.state === 'quota') && total) {
+        const b = el('button', { class: 'btn btn-small', type: 'button' }, 'Retry');
+        b.addEventListener('click', () => { st.state = 'idle'; st.failed.clear(); st.translator = null; runLang(lang, true); });
+        acts.appendChild(b);
+      }
+      if (done && !st.running) {
+        const redo = el('button', { class: 'link-btn', type: 'button', title: 'Translate every line again with the translator chosen above' }, 'Redo');
+        redo.addEventListener('click', () => { for (const c of S.cues) if (c.tr) delete c.tr[lang]; st.failed.clear(); st.state = 'idle'; st.translator = null; cuesChanged(true); runLang(lang, true); });
+        acts.appendChild(redo);
+      }
+      const x = el('button', { class: 'link-btn', type: 'button', 'aria-label': 'Stop showing ' + LANG[lang].e }, 'Remove');
+      x.addEventListener('click', () => toggleLang(lang, false));
+      acts.appendChild(x);
+      li.appendChild(acts);
+      if (st.msg) li.appendChild(el('span', { class: 'tr-msg' + (st.state === 'error' || st.state === 'quota' ? ' bad' : '') }, st.msg));
+      else if (!total) li.appendChild(el('span', { class: 'tr-msg' }, 'Waiting for captions.'));
+      ul.appendChild(li);
+    }
+  }
+
+  function toggleLang(lang, on) {
+    const i = settings.langs.indexOf(lang);
+    if (on && i < 0) settings.langs.push(lang);
+    if (!on && i >= 0) { settings.langs.splice(i, 1); if (TR[lang]) TR[lang].stop = true; }
+    saveSettings();
+    renderLangChips();
+    placeCaptions();
+    renderCues(); drawCap();
+    renderExportOptions();
+    syncTextTrack();
+    if (on) runLang(lang, true);
+    renderTrStatus();
+  }
+  function renderLangChips() {
+    const box = $('#lang-chips');
+    box.textContent = '';
+    const shown = POPULAR.concat(settings.langs.filter((c) => !POPULAR.includes(c)));
+    for (const c of shown) {
+      const L = LANG[c];
+      const b = el('button', { class: 'lang-chip', type: 'button', 'aria-pressed': String(settings.langs.includes(c)), lang: c, title: L.e });
+      b.append(L.n);
+      if (L.n !== L.e) b.appendChild(el('small', { lang: 'en' }, L.e));
+      b.addEventListener('click', () => toggleLang(c, !settings.langs.includes(c)));
+      box.appendChild(b);
+    }
+    const sel = $('#lang-more');
+    sel.textContent = '';
+    sel.appendChild(el('option', { value: '' }, 'More languages…'));
+    LANGS.filter((l) => !shown.includes(l.c)).sort((a, b) => a.e.localeCompare(b.e)).forEach((l) => sel.appendChild(el('option', { value: l.c }, l.e + (l.n !== l.e ? ' · ' + l.n : ''))));
+  }
+  function renderEngineNote() {
+    const e = settings.engine;
+    let t;
+    if (e === 'auto') t = hasBuiltin() ? 'Uses the translator built into Chrome where it has the language (private, on this device), and the free MyMemory service for the rest.' : 'This browser has no built-in translator, so the free online service MyMemory is used: the caption text is sent to it, and it allows about 5,000 characters a day.';
+    else if (e === 'builtin') t = hasBuiltin() ? 'Private and quick: Chrome translates on this device. Each language downloads once.' : 'This browser has no built-in translator (it comes with Chrome 138 and later on computers). Choose another translator.';
+    else if (e === 'online') t = 'Free, no sign-up. The caption text is sent to MyMemory (translated.net), and it allows about 5,000 characters a day.';
+    else t = 'Private, works offline after the download. English uses OPUS-MT (about 110 MB); other languages use NLLB-200 (about 900 MB, best on a computer). It is slower than the other translators.';
+    $('#engine-note').textContent = t;
+    $('#mm-email-row').hidden = !(e === 'online' || (e === 'auto' && !hasBuiltin()));
+  }
+
+  /* ---------- saving (this browser only) ---------- */
+  const DB = {
+    p: null,
+    open() {
+      if (this.p) return this.p;
+      this.p = new Promise((resolve) => {
+        try {
+          const r = indexedDB.open('kikitori-captions', 1);
+          r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('videos')) d.createObjectStore('videos', { keyPath: 'key' }).createIndex('updated', 'updated'); };
+          r.onsuccess = () => resolve(r.result);
+          r.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+      return this.p;
+    },
+    async run(mode, fn) {
+      const d = await this.open();
+      if (!d) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = d.transaction('videos', mode);
+          const req = fn(tx.objectStore('videos'));
+          tx.oncomplete = () => resolve(req && req.result);
+          tx.onerror = tx.onabort = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+    },
+    get(key) { return this.run('readonly', (s) => s.get(key)); },
+    put(rec) { return this.run('readwrite', (s) => s.put(rec)); },
+    del(key) { return this.run('readwrite', (s) => s.delete(key)); },
+    all() { return this.run('readonly', (s) => s.getAll()); }
+  };
+  let saveTimer = null;
+  function scheduleSave(now) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, now ? 50 : 1500);
+  }
+  async function save() {
+    const src = S.src;
+    if (!src) return;
+    if (!S.cues.length) { await DB.del(src.key); renderRecent(); return; }
+    const rec = {
+      key: src.key, kind: src.kind, title: src.title || '', ytId: src.ytId || null, url: src.url || null,
+      fileName: src.file ? src.file.name : null, updated: Date.now(), origin: S.origin, asrStopped: S.asrStopped || 0,
+      cues: S.cues.map((c) => ({ s: Math.round(c.s * 1000) / 1000, e: Math.round(c.e * 1000) / 1000, text: c.ja, tr: c.tr }))
+    };
+    await DB.put(rec);
+    renderRecent();
+  }
+  async function restoreSaved() {
+    const src = S.src;
+    if (!src) return;
+    const sess = S.sess;
+    const rec = await DB.get(src.key);
+    if (!rec || sess !== S.sess || !rec.cues || !rec.cues.length) return;
+    if (rec.title && !src.title) src.title = rec.title;
+    S.cues = rec.cues.map((c) => makeCue(c.s, c.e, c.text, c.tr || {}));
+    S.origin = rec.origin || '';
+    S.asrStopped = rec.asrStopped || 0;
+    cuesChanged(true);
+    setBadge(originLabel(S.origin));
+    setStatus('Your saved captions for this video: ' + nLines(S.cues.length) + '.');
+    renderJaOptions(); renderResume();
+  }
+  function originLabel(o) {
+    if (!o) return '';
+    if (/^ai:|^live:/.test(o)) { const m = asrModels().find((x) => o.endsWith(':' + x.key)); return 'AI' + (m ? ' · ' + m.name.split(': ')[1] : ''); }
+    return { youtube: 'YouTube captions', 'youtube-asr': 'YouTube auto captions', file: 'Subtitle file', paste: 'Pasted transcript' }[o] || '';
+  }
+  async function renderRecent() {
+    const all = (await DB.all()) || [];
+    all.sort((a, b) => b.updated - a.updated);
+    const ul = $('#recent-list');
+    ul.textContent = '';
+    const list = all.filter((r) => !S.src || r.key !== S.src.key).slice(0, 8);
+    $('#recent-card').hidden = !list.length;
+    for (const r of list) {
+      const li = el('li');
+      const b = el('button', { class: 'w recent-open', type: 'button' }, r.title || r.fileName || r.url || r.ytId || 'Video');
+      const langs = new Set();
+      for (const c of r.cues || []) for (const k in c.tr || {}) if (c.tr[k]) langs.add(k);
+      li.append(b, el('span', { class: 'sub' }, nLines((r.cues || []).length) + (langs.size ? ' · ' + Array.from(langs).map(tagOf).join(' ') : '') + (r.kind === 'file' ? ' · file' : '')));
+      const x = el('button', { class: 'x', type: 'button', 'aria-label': 'Delete saved captions for ' + (r.title || 'this video') }, '×');
+      b.addEventListener('click', () => {
+        if (r.kind === 'yt') openYouTube(r.ytId, 0);
+        else if (r.kind === 'url') { $('#link').value = r.url; openUrl(r.url); }
+        else { toast('Choose the file "' + (r.fileName || r.title) + '" again; its captions come back by themselves.'); $('#file').click(); }
+      });
+      x.addEventListener('click', async () => { await DB.del(r.key); renderRecent(); });
+      li.appendChild(x);
+      ul.appendChild(li);
+    }
+  }
+
+  /* ---------- download ---------- */
+  function renderExportOptions() {
+    const sel = $('#export-what');
+    const keep = sel.value;
+    sel.textContent = '';
+    sel.appendChild(el('option', { value: 'ja' }, 'Japanese'));
+    if (settings.langs.length) sel.appendChild(el('option', { value: 'all' }, 'Japanese + ' + settings.langs.map((l) => LANG[l].e).join(' + ')));
+    for (const l of settings.langs) sel.appendChild(el('option', { value: 'tr:' + l }, LANG[l].e + ' only'));
+    if (keep && Array.from(sel.options).some((o) => o.value === keep)) sel.value = keep;
+  }
+  function stamp(t, sep) {
+    const ms = Math.round(Math.max(0, t) * 1000);
+    const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, f = ms % 1000;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + sep + String(f).padStart(3, '0');
+  }
+  function linesFor(cue, what) {
+    if (what === 'ja') return [cue.ja];
+    if (what === 'all') return [cue.ja].concat(settings.langs.map((l) => (cue.tr && cue.tr[l]) || '').filter(Boolean));
+    const l = what.slice(3);
+    return [(cue.tr && cue.tr[l]) || ''].filter(Boolean);
+  }
+  function buildExport(what, fmt) {
+    const rows = S.cues.map((c) => ({ c, lines: linesFor(c, what) })).filter((r) => r.lines.length);
+    if (fmt === 'srt') return rows.map((r, i) => (i + 1) + '\n' + stamp(r.c.s, ',') + ' --> ' + stamp(r.c.e, ',') + '\n' + r.lines.join('\n') + '\n').join('\n');
+    if (fmt === 'vtt') return 'WEBVTT\n\n' + rows.map((r) => stamp(r.c.s, '.') + ' --> ' + stamp(r.c.e, '.') + '\n' + r.lines.join('\n') + '\n').join('\n');
+    return rows.map((r) => fmtTime(r.c.s) + '  ' + r.lines.join('\n      ')).join('\n');
+  }
+  function download() {
+    const what = $('#export-what').value || 'ja', fmt = $('#export-fmt').value || 'srt';
+    const text = buildExport(what, fmt);
+    const base = (S.src && (S.src.title || S.src.ytId) || 'captions').replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'captions';
+    const suffix = what === 'ja' ? '.ja' : what === 'all' ? '.ja+' + settings.langs.join('+') : '.' + what.slice(3);
+    const blob = new Blob([fmt === 'txt' ? text : text], { type: fmt === 'vtt' ? 'text/vtt' : 'text/plain' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: base + suffix + '.' + fmt });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+
+  /* ---------- full screen ---------- */
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function toggleFullscreen() {
+    const st = $('#stage');
+    if (st.classList.contains('pseudo-fs')) { st.classList.remove('pseudo-fs', 'fs'); document.documentElement.classList.remove('no-scroll'); placeCaptions(); return; }
+    if (fsElement()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    const req = st.requestFullscreen || st.webkitRequestFullscreen;
+    const fallback = () => { st.classList.add('pseudo-fs', 'fs'); document.documentElement.classList.add('no-scroll'); placeCaptions(); };
+    if (req && !(DEV.mobile && /iPhone|iPod/.test(navigator.userAgent))) {
+      try { const p = req.call(st); if (p && p.catch) p.catch(fallback); } catch (e) { fallback(); }
+    } else fallback();
+  }
+  function onFsChange() {
+    const f = fsElement();
+    const st = $('#stage');
+    st.classList.toggle('fs', f === st || st.classList.contains('pseudo-fs'));
+    nativeFullscreen(f === $('#video'));
+    placeCaptions();
+    tick(true);
+  }
+
+  /* ---------- line controls ---------- */
+  function seekCue(i, play) {
+    const c = S.cues[i];
+    if (!c) return;
+    P.seek(Math.max(0, c.s - 0.05));
+    if (play) P.play();
+  }
+  function stepLine(dir) {
+    if (!S.cues.length) return;
+    const t = P.time();
+    let i = S.active;
+    if (i < 0) { i = findNear(t); if (dir < 0) i--; else if (S.cues[i] && S.cues[i].s <= t) i++; }
+    else i += dir;
+    if (dir < 0 && S.active >= 0 && t - S.cues[S.active].s > 1.5) i = S.active;
+    seekCue(clamp(i, 0, S.cues.length - 1), !P.paused());
+  }
+  function replayLine() {
+    let i = S.active;
+    if (i < 0) i = Math.max(0, findNear(P.time()) - 1);
+    const c = S.cues[i];
+    if (!c) return;
+    S.playUntil = c.e + 0.15;
+    seekCue(i, true);
+  }
+
+  /* ---------- wiring ---------- */
+  function init() {
+    P.video = $('#video');
+    $('#video').setAttribute('controlslist', 'nofullscreen');
+
+    $('#link-form').addEventListener('submit', (e) => { e.preventDefault(); openLink($('#link').value); });
+    $('#file').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) openFile(f); e.target.value = ''; });
+    $('#sub-add').addEventListener('click', () => $('#sub-file').click());
+    $('#sub-file').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) loadSubtitleFile(f); e.target.value = ''; });
+    $('#paste-open').addEventListener('click', () => { $('#paste-box').hidden = false; $('#paste-text').focus(); });
+    $('#paste-cancel').addEventListener('click', () => { $('#paste-box').hidden = true; });
+    $('#paste-use').addEventListener('click', () => { if (useSubtitleText($('#paste-text').value, 'paste', 'Pasted transcript')) { $('#paste-box').hidden = true; $('#paste-text').value = ''; } });
+    $('#ja-clear').addEventListener('click', () => {
+      if (!confirm('Remove these captions and their translations?')) return;
+      stopAsr(true); stopLive();
+      S.cues = []; S.origin = ''; S.asrStopped = 0; setBadge('');
+      cuesChanged(true); scheduleSave(true); renderJaOptions();
+    });
+    $('#ai-start').addEventListener('click', () => startAsr());
+    $('#ai-model').addEventListener('change', () => { settings.model = $('#ai-model').value; saveSettings(); renderModelSelect(); });
+    $('#ja-stop').addEventListener('click', () => { if (S.asr) stopAsr(false); });
+    $('#yt-own').addEventListener('click', () => tryYouTubeCaptions(false));
+    $('#live-start').addEventListener('click', startLive);
+    $('#live-stop').addEventListener('click', stopLive);
+
+    $('#prev-line').addEventListener('click', () => stepLine(-1));
+    $('#next-line').addEventListener('click', () => stepLine(1));
+    $('#replay-line').addEventListener('click', replayLine);
+    $('#furi-btn').addEventListener('click', () => { settings.furi = !settings.furi; saveSettings(); if (settings.furi) ensureFurigana(); placeCaptions(); redrawJa(); });
+    $('#ja-btn').addEventListener('click', () => { settings.showJa = !settings.showJa; saveSettings(); placeCaptions(); drawCap(); syncTextTrack(); });
+    $('#size-down').addEventListener('click', () => { settings.size = Math.round(clamp(settings.size - 0.1, 0.7, 2) * 10) / 10; saveSettings(); placeCaptions(); });
+    $('#size-up').addEventListener('click', () => { settings.size = Math.round(clamp(settings.size + 0.1, 0.7, 2) * 10) / 10; saveSettings(); placeCaptions(); });
+    $('#pos-btn').addEventListener('click', () => { settings.pos = settings.pos === 'over' ? 'under' : 'over'; saveSettings(); placeCaptions(); });
+    $('#fs-btn').addEventListener('click', toggleFullscreen);
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    $('#video').addEventListener('webkitbeginfullscreen', () => nativeFullscreen(true));
+    $('#video').addEventListener('webkitendfullscreen', () => nativeFullscreen(false));
+    ['play', 'pause', 'seeked', 'ratechange'].forEach((ev) => $('#video').addEventListener(ev, () => tick(true)));
+
+    const list = $('#cues');
+    list.addEventListener('click', (e) => {
+      const li = e.target.closest('.cue');
+      if (!li || e.target.closest('a')) return;
+      const i = S.cues.findIndex((c) => String(c.id) === li.dataset.id);
+      if (i < 0) return;
+      if (e.target.closest('.cue-look')) { toggleWords(li, S.cues[i]); return; }
+      S.followHoldUntil = 0;
+      seekCue(i, true);
+    });
+    ['wheel', 'touchmove'].forEach((ev) => list.addEventListener(ev, () => { S.followHoldUntil = Date.now() + 6000; }, { passive: true }));
+    const follow = $('#follow');
+    follow.checked = !!settings.follow;
+    follow.addEventListener('change', () => { settings.follow = follow.checked; saveSettings(); S.followHoldUntil = 0; markActive(true); });
+
+    $('#export-btn').addEventListener('click', () => {
+      const box = $('#export-box'); box.hidden = !box.hidden;
+      $('#export-btn').setAttribute('aria-expanded', String(!box.hidden));
+      renderExportOptions();
+    });
+    $('#export-go').addEventListener('click', download);
+    $('#copy-all').addEventListener('click', () => copyText(buildExport($('#export-what').value || 'ja', 'txt'), 'Transcript copied'));
+
+    renderLangChips();
+    $('#lang-more').addEventListener('change', (e) => { const c = e.target.value; if (c) toggleLang(c, true); });
+    const eng = $('#engine');
+    eng.value = settings.engine;
+    eng.addEventListener('change', () => {
+      settings.engine = eng.value; saveSettings();
+      for (const lang of settings.langs) { const st = trState(lang); st.state = 'idle'; st.msg = ''; st.failed.clear(); }
+      renderEngineNote();
+      for (const lang of settings.langs) runLang(lang, true);
+    });
+    const email = $('#mm-email');
+    email.value = settings.email || '';
+    email.addEventListener('change', () => { settings.email = email.value.trim(); saveSettings(); });
+    renderEngineNote();
+    renderExportOptions();
+    renderTrStatus();
+
+    $('#theme-toggle').addEventListener('click', () => {
+      const root = document.documentElement;
+      const dark = root.getAttribute('data-theme') ? root.getAttribute('data-theme') === 'dark' : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const next = dark ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem('kikitori.theme', next); } catch (e) { /* ignore */ }
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || !P.kind) return;
+      const t = ev.target || {}, tag = t.tagName;
+      if ((tag === 'INPUT' && !/checkbox|radio|button/.test(t.type)) || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return;
+      const k = ev.key;
+      if (k === 'ArrowLeft') { ev.preventDefault(); stepLine(-1); }
+      else if (k === 'ArrowRight') { ev.preventDefault(); stepLine(1); }
+      else if (k === 'r' || k === 'R') replayLine();
+      else if (k === 'f' || k === 'F') toggleFullscreen();
+      else if (k === 'k' || k === 'K' || (k === ' ' && tag !== 'BUTTON' && tag !== 'A')) { ev.preventDefault(); if (P.paused()) P.play(); else P.pause(); }
+      else if (k === 'Escape' && $('#stage').classList.contains('pseudo-fs')) toggleFullscreen();
+    });
+
+    // Drag a file anywhere onto the page.
+    let dragDepth = 0;
+    const veil = $('#drop-veil');
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    document.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; dragDepth++; veil.hidden = false; });
+    document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) veil.hidden = true; });
+    document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth = 0; veil.hidden = true;
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) openFile(f);
+    });
+
+    placeCaptions();
+    renderRecent();
+    devReady.then(() => renderModelSelect());
+
+    const v = params.get('v'), url = params.get('url');
+    if (v && /^[\w-]{11}$/.test(v)) { $('#link').value = 'https://www.youtube.com/watch?v=' + v; openYouTube(v, parseStart(params.get('t') || '')); }
+    else if (url) { $('#link').value = url; openUrl(url); }
+  }
+
+  function toggleWords(li, cue) {
+    const open = li.querySelector('.cue-words');
+    if (open) { open.remove(); return; }
+    const box = el('div', { class: 'cue-words' });
+    li.appendChild(box);
+    const fill = () => {
+      const words = wordsOf(cue.ja);
+      box.textContent = '';
+      if (!words.length) { box.appendChild(el('span', { class: 'opt-note' }, 'No words to look up.')); return; }
+      box.appendChild(el('span', { class: 'opt-note' }, 'Hear it in other videos:'));
+      for (const w of words) box.appendChild(el('a', { class: 'word-link', href: './?q=' + encodeURIComponent(w), target: '_blank', rel: 'noopener', lang: 'ja' }, w));
+    };
+    if (furi.tokenizer) fill();
+    else { box.appendChild(el('span', { class: 'opt-note' }, 'Loading…')); loadTokenizer().then(fill); }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+
+  // For automated checks.
+  window.__cap = { S, P, settings, TR, parseSubs, parseYouTube, splitText, addSegments, setCues, buildExport, findCue, openFile, openLink, startAsr, startLive, stopLive, renderJaOptions, toggleLang, runLang, DEV, asrModels };
+})();
