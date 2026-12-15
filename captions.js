@@ -145,9 +145,12 @@
   }
 
   /* ---------- settings ---------- */
-  const settings = Object.assign({ langs: null, engine: 'auto', furi: true, showJa: true, pos: 'under', size: 1, follow: true, model: '', email: '', livePrivate: false }, store.get('cap', {}));
+  const STYLE0 = { font: 'pen', ja: 'white', tr: 'soft', edge: 'box', bg: 78, place: 'bottom' };
+  const settings = Object.assign({ langs: null, engine: 'auto', furi: true, showJa: true, pos: 'under', size: 1, follow: true, model: '', email: '', livePrivate: false,
+    blurTr: false, autoPause: false, check: 'learner', brk: false, glossary: '' }, store.get('cap', {}));
   if (!Array.isArray(settings.langs)) settings.langs = guessLangs();
   settings.langs = settings.langs.filter((c) => LANG[c]);
+  settings.style = Object.assign({}, STYLE0, settings.style && typeof settings.style === 'object' ? settings.style : {});
   const saveSettings = () => store.set('cap', settings);
 
   /* ---------- this device ---------- */
@@ -322,7 +325,12 @@
       t = Math.max(0, t);
       if (this.kind === 'yt' && this.ytReady) this.yt.seekTo(t, true);
       else if (this.kind === 'video') this.video.currentTime = t;
+      S.apLast = null;
       tick(true);
+    },
+    setRate(r) {
+      if (this.kind === 'yt' && this.ytReady && this.yt.setPlaybackRate) this.yt.setPlaybackRate(r);
+      else if (this.kind === 'video') this.video.playbackRate = r;
     }
   };
 
@@ -384,7 +392,12 @@
     for (const st of Object.values(TR)) st.stop = true;
     Object.keys(TR).forEach((k) => delete TR[k]);
     S.cues = []; S.origin = ''; S.active = -1; S.playUntil = null; S.asrStopped = 0; S.decodeFailed = false;
+    S.loopId = null; S.apArm = null; S.apLast = null; S.quiz = null; S.restoreRate = null;
+    E.sel = null; E.undo = []; E.redo = [];
+    if (BURN) stopBurn(true);
     liById.clear();
+    $('#study-card').hidden = false;
+    resetPractice();
     notice('');
     setProgress(null);
     setBadge('');
@@ -412,7 +425,18 @@
       notice('That doesn\'t look like a link. Paste a full YouTube link (youtube.com/watch?v=…, youtu.be/…) or a link to a video file.');
       return;
     }
-    return openUrl(u.href);
+    return openUrl(directLink(u));
+  }
+  // Share links from Dropbox and Google Drive open a page, not the file: turn them into links to the file.
+  function directLink(u) {
+    const h = u.hostname.replace(/^www\./, '');
+    if (h === 'dropbox.com' && /^\/(s|scl)\//.test(u.pathname)) { u.searchParams.delete('dl'); u.searchParams.set('raw', '1'); return u.href; }
+    if (h === 'drive.google.com' || h === 'docs.google.com') {
+      const m = u.pathname.match(/\/file\/d\/([\w-]{10,})/);
+      const id = m ? m[1] : u.searchParams.get('id');
+      if (id && /^[\w-]{10,}$/.test(id)) return 'https://drive.google.com/uc?export=download&id=' + id;
+    }
+    return u.href;
   }
 
   async function openYouTube(id, start) {
@@ -504,7 +528,10 @@
       loadVideo(url, false, () => { if (sess === S.sess) { S.src.cors = false; renderJaOptions(); } }, () => {
         if (sess !== S.sess) return;
         S.src.cors = false;
-        notice('This link didn\'t open as a video. It needs to be a YouTube link or a direct link to a video or audio file (for example ending in .mp4). Pages like Instagram or TikTok can\'t be opened here: download the video and choose the file instead.');
+        notice(/drive\.google\.com/.test(url)
+          ? 'This Google Drive file didn\'t open as a video. Share it as "Anyone with the link" and try again. Drive only plays smaller files this way (about 100 MB); for bigger ones, download the file and choose it here.'
+          : /dropbox/.test(url) ? 'This Dropbox file didn\'t open as a video. Check that the link is shared and points to a video or audio file, or download it and choose the file here.'
+          : 'This link didn\'t open as a video. It needs to be a YouTube link or a direct link to a video or audio file (for example ending in .mp4). Pages like Instagram or TikTok can\'t be opened here: download the video and choose the file instead.');
         renderJaOptions();
       });
     });
@@ -1317,8 +1344,13 @@
     for (const p of merged) out.push(...halve(p));
     return out;
   }
-  function halve(p) {
-    if (p.length <= MAXC) return [p];
+  function halve(p, max) {
+    if (jaLen(p) <= (max || MAXC)) return [p];
+    const b = bestBreak(p);
+    return [...halve(p.slice(0, b).trim(), max), ...halve(p.slice(b).trim(), max)];
+  }
+  // Where a Japanese line splits best: after a comma or a particle, near the middle.
+  function bestBreak(p) {
     const mid = p.length / 2;
     let best = -1, bestScore = Infinity;
     for (let i = 4; i < p.length - 4; i++) {
@@ -1332,11 +1364,16 @@
       const score = pen + Math.abs(i - mid) * 0.6;
       if (score < bestScore) { bestScore = score; best = i; }
     }
-    if (best < 0) best = Math.round(mid);
-    return [...halve(p.slice(0, best).trim()), ...halve(p.slice(best).trim())];
+    return best < 0 ? Math.max(1, Math.round(mid)) : best;
+  }
+  // Characters as subtitle guides count them: full-width ones 1, half-width ones ½.
+  function jaLen(t) {
+    let n = 0;
+    for (const ch of String(t || '').replace(/\s+/g, '')) n += /[\x21-\x7e｡-ﾟ]/.test(ch) ? 0.5 : 1;
+    return n;
   }
   function splitSeg(g) {
-    const text = normJa(g.text);
+    const text = applyGloss(normJa(g.text));
     const pieces = splitText(text).filter(Boolean);
     if (pieces.length <= 1) return [{ s: g.s, e: g.e, text }];
     const total = pieces.reduce((a, p) => a + p.length, 0);
@@ -1554,6 +1591,8 @@
     if (v) {
       if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, viewJa(v)); cap.appendChild(p); }
       for (const lang of settings.langs) { const p = viewTrLine('cap-tr', v, lang, many); if (p) cap.appendChild(p); }
+    } else if (cue && S.quiz && S.quiz.id === cue.id && !S.quiz.shown) {
+      cap.appendChild(el('p', { class: 'cap-quiz' }, S.quiz.mode === 'dict' ? 'Listen, then type what you hear' : 'Listen, then say it the same way'));
     } else if (cue) {
       if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, cue); cap.appendChild(p); }
       for (const lang of settings.langs) { const p = trLine('cap-tr', cue, lang, many); if (p) cap.appendChild(p); }
@@ -1592,33 +1631,54 @@
     const body = el('div', { class: 'cue-body' });
     const look = el('button', { class: 'cue-look', type: 'button', 'aria-label': 'Look up the words in this line', title: 'Look up words' });
     look.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg>';
-    li.append(time, body, look);
+    const star = el('button', { class: 'cue-save', type: 'button', 'aria-label': 'Save this line for practice', 'aria-pressed': 'false', title: 'Save this line (S)' });
+    star.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z"/></svg>';
+    const tools = el('div', { class: 'cue-tools' });
+    tools.append(star, look);
+    li.append(time, body, tools);
     fillRow(li, cue);
     return li;
   }
   function fillRow(li, cue) {
     const body = li.querySelector('.cue-body');
+    const editing = E.on && E.sel === cue.id;
+    const star = li.querySelector('.cue-save');
+    if (star) star.setAttribute('aria-pressed', String(isSaved(cue)));
+    li.classList.toggle('quiz-hidden', !!(S.quiz && S.quiz.id === cue.id && !S.quiz.shown));
+    if (editing && li._editFor === cue.id && li._edLangs === settings.langs.join()) { syncEditor(li, cue); li._ja = cue.ja; li._sig = trSig(cue); return; }
+    li._editFor = editing ? cue.id : null;
+    li.classList.toggle('editing', editing);
     body.textContent = '';
-    const ja = el('p', { class: 'cue-ja', lang: 'ja' });
-    fillJa(ja, cue);
-    body.appendChild(ja);
-    for (const lang of settings.langs) { const p = trLine('cue-tr', cue, lang, true); if (p) body.appendChild(p); }
+    if (editing) { body.appendChild(buildEditor(cue)); li._edLangs = settings.langs.join(); }
+    else {
+      const ja = el('p', { class: 'cue-ja', lang: 'ja' });
+      fillJa(ja, cue);
+      if (!cue.ja) ja.appendChild(el('span', { class: 'cue-empty', lang: 'en' }, 'Empty line'));
+      body.appendChild(ja);
+      for (const lang of settings.langs) { const p = trLine('cue-tr', cue, lang, true); if (p) body.appendChild(p); }
+      if (E.on) body.appendChild(metaLine(cue));
+    }
     li._ja = cue.ja; li._sig = trSig(cue);
   }
-  const trSig = (cue) => settings.langs.map((l) => l + ':' + ((cue.tr && cue.tr[l]) || '') + ':' + (TR[l] ? TR[l].state : '')).join('|') + '|' + settings.furi + !!furi.tokenizer;
+  const trSig = (cue) => settings.langs.map((l) => l + ':' + ((cue.tr && cue.tr[l]) || '') + ':' + (TR[l] ? TR[l].state : '')).join('|') + '|' + settings.furi + !!furi.tokenizer
+    + (E.on ? '|E' + (E.sel === cue.id ? 'S' : '') + cue.s.toFixed(2) + '-' + cue.e.toFixed(2) + (ISSUES.get(cue.id) || '') : '')
+    + (isSaved(cue) ? '|*' : '') + (S.quiz && S.quiz.id === cue.id && !S.quiz.shown ? '|Q' : '');
   function renderCues() {
     const list = $('#cues');
     const seen = new Set();
+    if (E.on) computeIssues();
     const rows = S.cues.map((cue) => {
       seen.add(cue.id);
       let li = liById.get(cue.id);
       if (!li) { li = cueRow(cue); liById.set(cue.id, li); }
       else if (li._ja !== cue.ja || li._sig !== trSig(cue)) fillRow(li, cue);
-      li.querySelector('.cue-time').textContent = fmtTime(cue.s);
+      li.querySelector('.cue-time').textContent = E.on ? fmtClock(cue.s) : fmtTime(cue.s);
       return li;
     });
     for (const id of Array.from(liById.keys())) if (!seen.has(id)) liById.delete(id);
-    list.replaceChildren(...rows);
+    // Only move rows when lines were added, removed or reordered, so a box being typed in keeps its focus.
+    const kids = Array.from(list.children).filter((n) => n !== liveRow);
+    if (kids.length !== rows.length || rows.some((r, i) => r !== kids[i])) list.replaceChildren(...rows);
     $('#cues-empty').hidden = !!S.cues.length;
     markActive(true);
     drawLiveRow();
@@ -1651,7 +1711,11 @@
   function tick(force) {
     if (!P.kind) return;
     const t = P.time();
-    if (S.playUntil != null && t >= S.playUntil) { S.playUntil = null; P.pause(); }
+    if (S.playUntil != null && t >= S.playUntil) {
+      S.playUntil = null; P.pause();
+      if (S.restoreRate) { P.setRate(S.restoreRate); S.restoreRate = null; }
+    }
+    studyTick(t);
     const L = S.live;
     if (L && L.waitPlay && !P.paused()) resumeChrome(L);
     // Listening with Chrome: the words being said (see liveView). With the AI model: the lines as they arrive.
@@ -1716,7 +1780,7 @@
     const start = Math.max(0, S.active >= 0 ? S.active : findNear(P.time()));
     for (let k = 0; k < c.length; k++) {
       const cue = c[(start + k) % c.length];
-      if (!(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id)) return cue;
+      if (cue.ja && !(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id)) return cue;
     }
     return null;
   }
@@ -1763,7 +1827,8 @@
   // "light, light, light, light" -> "light, light": a translator stuck on one word.
   const tidy = (t) => String(t || '').replace(/(\S+?)([,，、]?\s*\1){3,}/gu, '$1$2').replace(/\s+/g, ' ').trim();
   function onTranslated(cue, lang) {
-    if (cue.tr[lang]) cue.tr[lang] = tidy(cue.tr[lang]);
+    if (cue.tr[lang]) cue.tr[lang] = applyGloss(tidy(cue.tr[lang]));
+    if (isSaved(cue)) updateSaved(cue);
     redrawCue(cue);
     renderTrStatusSoon();
     scheduleSave();
@@ -1838,7 +1903,8 @@
     renderTrStatus();
     let cue;
     while (active(lang, st, sess, 'builtin') && (cue = nextTodo(lang, st))) {
-      try { cue.tr[lang] = String(await st.translator.translate(cue.ja)).trim(); }
+      const ja = cue.ja;
+      try { const out = String(await st.translator.translate(ja)).trim(); if (cue.ja === ja) cue.tr[lang] = out; }
       catch (e) { st.failed.add(cue.id); }
       onTranslated(cue, lang);
     }
@@ -1877,7 +1943,9 @@
     let cue, errors = 0;
     while (active(lang, st, sess, 'online') && (cue = nextTodo(lang, st))) {
       try {
-        cue.tr[lang] = await myMemory(cue.ja, lang);
+        const ja = cue.ja;
+        const out = await myMemory(ja, lang);
+        if (cue.ja === ja) cue.tr[lang] = out;
         errors = 0;
         onTranslated(cue, lang);
       } catch (e) {
@@ -1921,10 +1989,11 @@
       while (batch.length < 4 && (cue = nextTodoExcept(lang, st, taken))) { taken.add(cue.id); batch.push(cue); }
       if (!batch.length) break;
       const byId = new Map(batch.map((c) => [c.id, c]));
+      const sent = new Map(batch.map((c) => [c.id, c.ja]));
       try {
         await mtBatch(batch.map((c) => ({ id: c.id, text: c.ja })), m, (msg) => {
           const c = byId.get(msg.id);
-          if (!c) return;
+          if (!c || c.ja !== sent.get(c.id)) return;      // changed in the editor meanwhile: it is done again
           if (msg.text) c.tr[lang] = msg.text; else st.failed.add(c.id);
           if (st.state !== 'working') { st.state = 'working'; st.msg = ''; }
           onTranslated(c, lang);
@@ -1950,7 +2019,7 @@
     const start = Math.max(0, S.active >= 0 ? S.active : findNear(P.time()));
     for (let k = 0; k < c.length; k++) {
       const cue = c[(start + k) % c.length];
-      if (!(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id) && !taken.has(cue.id)) return cue;
+      if (cue.ja && !(cue.tr && cue.tr[lang]) && !st.failed.has(cue.id) && !taken.has(cue.id)) return cue;
     }
     return null;
   }
@@ -2078,7 +2147,11 @@
     const rec = {
       key: src.key, kind: src.kind, title: src.title || '', ytId: src.ytId || null, url: src.url || null,
       fileName: src.file ? src.file.name : null, updated: Date.now(), origin: S.origin, asrStopped: S.asrStopped || 0,
-      cues: S.cues.map((c) => ({ s: Math.round(c.s * 1000) / 1000, e: Math.round(c.e * 1000) / 1000, text: c.ja, tr: c.tr }))
+      cues: S.cues.filter((c) => c.ja).map((c) => {
+        const o = { s: Math.round(c.s * 1000) / 1000, e: Math.round(c.e * 1000) / 1000, text: c.ja, tr: c.tr };
+        if (c.own && Object.keys(c.own).length) o.own = c.own;
+        return o;
+      })
     };
     await DB.put(rec);
     renderRecent();
@@ -2090,7 +2163,7 @@
     const rec = await DB.get(src.key);
     if (!rec || sess !== S.sess || !rec.cues || !rec.cues.length) return;
     if (rec.title && !src.title) src.title = rec.title;
-    S.cues = rec.cues.map((c) => makeCue(c.s, c.e, c.text, c.tr || {}));
+    S.cues = rec.cues.map((c) => { const x = makeCue(c.s, c.e, c.text, c.tr || {}); if (c.own) x.own = c.own; return x; });
     S.origin = rec.origin || '';
     S.asrStopped = rec.asrStopped || 0;
     cuesChanged(true);
@@ -2192,6 +2265,7 @@
   function seekCue(i, play) {
     const c = S.cues[i];
     if (!c) return;
+    if (S.loopId) S.loopId = c.id;          // repeating: the line chosen now is the one that repeats
     P.seek(Math.max(0, c.s - 0.05));
     if (play) P.play();
   }
