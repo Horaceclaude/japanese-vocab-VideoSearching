@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  const V = '20261215a';
+  const V = '20261215b';
   const SR = 16000;
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -145,15 +145,16 @@
   }
 
   /* ---------- settings ---------- */
-  const settings = Object.assign({ langs: null, engine: 'auto', furi: true, showJa: true, pos: 'under', size: 1, follow: true, model: '', email: '' }, store.get('cap', {}));
+  const settings = Object.assign({ langs: null, engine: 'auto', furi: true, showJa: true, pos: 'under', size: 1, follow: true, model: '', email: '', livePrivate: false }, store.get('cap', {}));
   if (!Array.isArray(settings.langs)) settings.langs = guessLangs();
   settings.langs = settings.langs.filter((c) => LANG[c]);
   const saveSettings = () => store.set('cap', settings);
 
   /* ---------- this device ---------- */
-  const DEV = { webgpu: false, f16: false, mobile: false, chromium: false };
+  const DEV = { webgpu: false, f16: false, mobile: false, chromium: false, edge: false };
   DEV.mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   DEV.chromium = !!(navigator.userAgentData && navigator.userAgentData.brands && navigator.userAgentData.brands.some((b) => /Chromium|Google Chrome|Microsoft Edge/.test(b.brand)));
+  DEV.edge = !!(navigator.userAgentData && navigator.userAgentData.brands && navigator.userAgentData.brands.some((b) => /Microsoft Edge/.test(b.brand)));
   const devReady = (async () => {
     if (LOCAL && params.get('nogpu')) return;
     try {
@@ -163,6 +164,21 @@
       }
     } catch (e) { /* no WebGPU */ }
   })();
+
+  /* ---------- Chrome's own speech recognition ---------- */
+  // Recent Chrome can feed its speech recognition (the Web Speech API) with a sound track instead of the
+  // microphone. Browsers without that would ignore the track and open the microphone, so it is only used
+  // where the newer parts of the API are present (SpeechRecognition.available came after track input),
+  // without calling them: asking for the on-device engine crashes the tab in some Chromium builds, so
+  // the page only uses the ordinary engine, which turns the sound into text on Google's servers.
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  function chromeSpeechPossible() {
+    if (LOCAL && params.get('nochromespeech')) return false;
+    return !!SpeechRec && !DEV.mobile && DEV.chromium && typeof SpeechRec.available === 'function';
+  }
+  // ...unless the person chose to keep the sound on this device.
+  const chromeSpeechOk = () => chromeSpeechPossible() && !settings.livePrivate;
+  const speechName = () => (DEV.edge ? 'the browser\'s speech recognition' : 'Chrome\'s speech recognition');
 
   /* ---------- speech models ---------- */
   function asrModels() {
@@ -400,6 +416,7 @@
 
   async function openYouTube(id, start) {
     resetForNewSource();
+    P.ytCc = null;
     S.src = { kind: 'yt', key: 'yt:' + id, ytId: id, title: '', cors: false };
     setUrlParam('v', id);
     showPlayer('yt');
@@ -413,10 +430,11 @@
     } else if (!P.yt) {
       P.yt = new window.YT.Player('yt-host', {
         videoId: id, width: '100%', height: '100%',
-        playerVars: { playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, cc_load_policy: 0, modestbranding: 1, start: Math.floor(start || 0), origin: location.origin },
+        playerVars: { playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3, cc_load_policy: 1, cc_lang_pref: 'ja', modestbranding: 1, start: Math.floor(start || 0), origin: location.origin },
         events: {
-          onReady: () => { P.ytReady = true; if (S.src && S.src.kind === 'yt' && S.src.ytId !== id) P.yt.cueVideoById({ videoId: S.src.ytId }); updateYtTitle(); },
+          onReady: () => { P.ytReady = true; if (S.src && S.src.kind === 'yt' && S.src.ytId !== id) P.yt.cueVideoById({ videoId: S.src.ytId }); updateYtTitle(); setYtCaptions(); },
           onStateChange: (ev) => { P.ytState = ev.data; updateYtTitle(); tick(true); },
+          onApiChange: onYtApiChange,
           onError: (ev) => {
             const code = ev && ev.data;
             notice(code === 101 || code === 150 || code === 153
@@ -427,7 +445,7 @@
       });
     }
     await restoreSaved();
-    if (sess === S.sess && !S.cues.length) tryYouTubeCaptions(true);
+    if (sess === S.sess) setYtCaptions();
   }
   function updateYtTitle() {
     try {
@@ -500,31 +518,60 @@
     if (!src) { setStatus('Open a video first.'); return; }
     const running = !!(S.asr && S.asr.running);
     const canRead = src.kind === 'file' || (src.kind === 'url' && src.cors === true);
-    $('#opt-ai').hidden = !canRead && !(S.asr && S.asr.running);
+    const closed = src.kind === 'yt' || (src.kind === 'url' && src.cors === false);    // the page can't read its sound
+    const tabOk = !DEV.mobile && DEV.chromium && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+    const chromePossible = chromeSpeechPossible(), chrome = chromePossible && !settings.livePrivate;
+    $('#opt-ai').hidden = !canRead && !running;
     $('#ai-start').disabled = running || !!S.live;
     $('#ai-start').textContent = S.cues.length && /^(ai|live):/.test(S.origin || '') ? 'Make them again' : 'Make Japanese captions';
     $('#ai-model').disabled = running || !!S.live;
-    $('#opt-yt').hidden = src.kind !== 'yt';
-    const tabOk = !DEV.mobile && DEV.chromium && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
-    const liveMode = src.kind === 'file' && S.decodeFailed ? 'element' : (src.kind === 'yt' || (src.kind === 'url' && src.cors === false)) ? 'tab' : null;
+    // Listening while it plays: to this tab for YouTube and sites that keep their files closed, to the video itself
+    // for files (with Chrome's speech recognition, or the AI model when the browser can't read the whole file).
+    const liveMode = closed ? (tabOk ? 'tab' : null) : canRead && (chromePossible || (src.kind === 'file' && S.decodeFailed)) ? 'element' : null;
+    const start = $('#live-start');
     $('#opt-live').hidden = !liveMode;
-    $('#live-start').hidden = !!S.live;
+    start.hidden = !!S.live;
     $('#live-stop').hidden = !S.live;
-    $('#live-start').disabled = running || (liveMode === 'tab' && !tabOk);
-    $('#live-start').dataset.mode = liveMode || '';
-    $('#live-note').textContent = liveMode === 'element'
-      ? 'Plays the video and writes captions a few seconds behind the speech. Keep the page open while it plays.'
-      : tabOk
-        ? 'Chrome will ask what to share: pick this tab and turn on "Also share tab audio". Captions appear a few seconds after the speech, for the parts you play.'
-        : 'This needs Chrome or Edge on a computer: it listens to this tab while the video plays.';
+    start.disabled = running;
+    start.dataset.mode = liveMode || '';
+    start.textContent = liveMode === 'tab' ? 'Start live captions' : 'Caption it as it plays';
+    start.classList.toggle('btn-primary', liveMode === 'tab');
+    renderLiveNote(liveMode, chrome);
+    $('#live-private-row').hidden = !liveMode || !chromePossible;
+    $('#live-private').checked = !!settings.livePrivate;
+    $('#live-private').disabled = !!S.live;
+    // Where nothing can listen (phones, Safari, Firefox): say why, and what works there.
+    $('#opt-device').hidden = !closed || !!liveMode;
+    if (closed && !liveMode) {
+      const yt = src.kind === 'yt';
+      $('#device-note').textContent = DEV.mobile
+        ? (yt ? 'On phones and tablets, a web page can\'t hear a YouTube video or read its captions, so this page can\'t caption it as it plays. YouTube\'s own Japanese captions are switched on in the player when the video has them (its ⚙ menu can translate them into one language). For the Japanese line with your languages under it: paste the video\'s transcript below, or open this page on a computer in Chrome or Edge.'
+          : 'This site doesn\'t let other pages read its video, and on phones a web page can\'t listen to it either. Download the video and choose the file above, or paste its transcript below.')
+        : (yt ? 'Listening to a YouTube video needs Chrome or Edge: this browser can\'t share a tab\'s sound with the page. YouTube\'s own Japanese captions are switched on in the player when the video has them. Open this page in Chrome or Edge, or paste the video\'s transcript below.'
+          : 'This site doesn\'t let other pages read its video. In Chrome or Edge on a computer this page can listen to it while it plays; or download the video and choose the file above.');
+      $('#copy-link').textContent = DEV.mobile ? 'Copy the link for a computer' : 'Copy the link';
+    }
     if (!S.cues.length && !running && !S.live) {
-      if (src.kind === 'yt') setStatus('YouTube doesn\'t let other pages download a video\'s sound, so use one of these:');
-      else if (src.kind === 'url' && src.cors === null) setStatus('Opening the link…');
-      else if (src.kind === 'url' && src.cors === false) setStatus('This site doesn\'t let other pages read its video, so the sound can\'t be captioned in the background. Download the file and choose it above, or use one of these:');
-      else if (S.decodeFailed) setStatus('This browser couldn\'t read the sound of this file in one go. Caption it while it plays instead, or try Chrome on a computer.');
-      else setStatus('No captions yet. Make them with AI on this device, or add subtitles.');
+      if (src.kind === 'url' && src.cors === null) setStatus('Opening the link…');
+      else if (closed && liveMode) setStatus((src.kind === 'yt' ? 'YouTube doesn\'t let other pages download a video\'s sound or captions, ' : 'This site doesn\'t let other pages read its video, ')
+        + 'so this page listens to it while it plays. Press Start live captions, then play the video: each Japanese line appears with your languages under it.');
+      else if (closed) setStatus(src.kind === 'yt' ? (DEV.mobile ? 'On a phone this page can\'t hear YouTube videos. Here is what works:' : 'This browser can\'t share a tab\'s sound. Here is what works:') : 'This site doesn\'t let other pages read its video. Here is what works:');
+      else if (S.decodeFailed) setStatus('This browser couldn\'t read the sound of this file in one go. Caption it while it plays instead' + (chrome ? '.' : ', or try Chrome on a computer.'));
+      else setStatus('No captions yet. Make them with AI on this device' + (liveMode ? ', caption it as it plays' : '') + ', or add subtitles.');
     }
     renderModelSelect();
+  }
+  // What happens when listening starts, and where the sound goes.
+  function renderLiveNote(mode, chrome) {
+    if (!mode) return;
+    let t = mode === 'tab'
+      ? 'Your browser asks what to share: choose this tab and keep "Also share tab audio" on. '
+      : 'Plays the video and listens to it; only the parts you play get captions. ';
+    if (chrome) {
+      t += (DEV.edge ? 'The browser\'s speech recognition' : 'Chrome\'s speech recognition') + ' writes each line about a second after it is said, with your languages under it. '
+        + (DEV.edge ? 'To do that, the browser sends the video\'s sound to its speech service.' : 'To do that, Chrome sends the video\'s sound to Google\'s speech service.');
+    } else t += 'The AI model on this device writes the captions a few seconds after the speech; the sound stays on this device.';
+    $('#live-note').textContent = t;
   }
 
   let modelSelectSig = '';
@@ -706,67 +753,297 @@
   }
 
   /* ---------- live: caption what is playing ---------- */
-  let elemAudio = null;     // { ctx, src } for the <video>: made once, kept for the page's life
+  // The sound comes from this tab (YouTube, and sites that don't let the page read their files) or from the
+  // <video>. Two engines listen to it as it plays: Chrome's own speech recognition, which gives the words
+  // about a second after they are said, or the AI model on this device, in pieces of 5 to 18 seconds.
+  let elemAudio = null;     // { ctx, src, dest } for the <video>: made once, kept for the page's life
+  function elementAudio() {
+    if (!elemAudio) {
+      const c = new AudioContext();
+      const s = c.createMediaElementSource($('#video'));
+      s.connect(c.destination);
+      elemAudio = { ctx: c, src: s, dest: null };
+    }
+    return elemAudio;
+  }
+  function elementTrack() {
+    const ea = elementAudio();
+    const old = ea.dest && ea.dest.stream.getAudioTracks()[0];
+    if (old && old.readyState === 'live') return old;
+    if (ea.dest) try { ea.src.disconnect(ea.dest); } catch (e) { /* ignore */ }
+    ea.dest = ea.ctx.createMediaStreamDestination();
+    ea.src.connect(ea.dest);
+    return ea.dest.stream.getAudioTracks()[0];
+  }
+
   async function startLive() {
     const mode = $('#live-start').dataset.mode;
     if (!mode || S.live) return;
-    await devReady;
-    const w = getAsrWorker();
-    if (!w) { setStatus('This browser can\'t run the speech model.'); return; }
-    const model = currentModel();
-    settings.model = model.key; saveSettings();
-    let ctx, source, stream = null;
+    const chrome = chromeSpeechOk();
+    // Everything that needs this click happens before the first wait.
+    primeTranslators();
+    let ctx = null, stream = null, track = null;
     try {
       if (mode === 'tab') {
+        ctx = new AudioContext();          // for the AI model, if it has to take over from Chrome
+        ctx.resume().catch(() => {});
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
           audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
           preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'include'
         });
-        const track = stream.getAudioTracks()[0];
-        if (!track) { stream.getTracks().forEach((t) => t.stop()); toast('No sound was shared. Choose this tab and turn on "Also share tab audio".'); return; }
-        ctx = new AudioContext();
-        source = ctx.createMediaStreamSource(new MediaStream([track]));
-        track.addEventListener('ended', () => stopLive());
+        track = stream.getAudioTracks()[0];
+        if (!track) throw Object.assign(new Error('no sound'), { name: 'NoSound' });
       } else {
-        if (!elemAudio) {
-          const c = new AudioContext();
-          const s = c.createMediaElementSource($('#video'));
-          s.connect(c.destination);
-          elemAudio = { ctx: c, src: s };
-        }
-        ctx = elemAudio.ctx; source = elemAudio.src;
+        ctx = elementAudio().ctx;
+        ctx.resume().catch(() => {});
+        if (chrome) track = elementTrack();
       }
-      await ctx.resume();
-      if (!ctx._pcmReady) { await ctx.audioWorklet.addModule('captions-capture.js?v=' + V); ctx._pcmReady = true; }
     } catch (e) {
       if (stream) stream.getTracks().forEach((t) => t.stop());
-      toast(e && e.name === 'NotAllowedError' ? 'Sharing was cancelled.' : 'Listening could not start here.');
+      if (mode === 'tab' && ctx) ctx.close().catch(() => {});
+      toast(e && e.name === 'NotAllowedError' ? 'Sharing was cancelled.'
+        : e && e.name === 'NoSound' ? 'No sound was shared. Choose this tab and turn on "Also share tab audio".' : 'Listening could not start here.');
       return;
     }
-    const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-    const mute = ctx.createGain(); mute.gain.value = 0;
-    source.connect(node); node.connect(mute); mute.connect(ctx.destination);
-    const L = { mode, ctx, source, node, mute, stream, model, cur: null, pending: 0, loud: 0.02, sess: S.sess, loaded: false };
+    if (S.live) { if (stream) stream.getTracks().forEach((t) => t.stop()); return; }
+    const L = { mode, sess: S.sess, stream, track, ctx, ownCtx: mode === 'tab', engine: null, last: null, interim: '', interimIdx: [] };
     S.live = L;
-    node.port.onmessage = (e) => onLiveBlock(L, e.data);
-    if (!S.origin) S.origin = 'live:' + model.key;
-    setBadge('AI · live');
-    setStatus(mode === 'tab' ? 'Listening to this tab. Play the video: captions appear a few seconds after the speech.' : 'Listening. Play the video: captions appear a few seconds after the speech.');
-    if (mode === 'element') P.play();
+    if (stream) track.addEventListener('ended', () => { if (S.live === L) stopLive(); });
+    placeCaptions();
+    if (chrome) await startChromeLive(L); else await startWhisperLive(L);
+    if (S.live !== L) return;
+    if (P.paused()) P.play();
     renderJaOptions();
+    setYtCaptions();
+    tick(true);
+  }
+  function liveStatus(L) {
+    const n = S.cues.length ? ' ' + nLines(S.cues.length) + ' so far.' : '';
+    const where = L.mode === 'tab' ? 'Listening to this tab' : 'Listening';
+    if (L.engine === 'chrome') return where + ' with ' + speechName() + '. Play the video: each Japanese line and its translations appear together, about a second after the words.' + n;
+    return where + ' with the AI model on this device. Play the video: captions appear a few seconds after the speech.' + n;
   }
   function stopLive() {
     const L = S.live;
     if (!L) return;
     S.live = null;
-    try { L.source.disconnect(L.node); } catch (e) { /* ignore */ }
-    try { L.node.disconnect(); L.mute.disconnect(); } catch (e) { /* ignore */ }
-    if (L.stream) { L.stream.getTracks().forEach((t) => t.stop()); try { L.ctx.close(); } catch (e) { /* ignore */ } }
+    if (L.engine === 'chrome') stopChrome(L, true);
+    try { if (L.node) { L.source.disconnect(L.node); L.node.disconnect(); L.mute.disconnect(); } } catch (e) { /* ignore */ }
+    if (L.stream) L.stream.getTracks().forEach((t) => t.stop());
+    if (L.ownCtx && L.ctx) L.ctx.close().catch(() => {});
     if (L.cur) flushLive(L);
+    placeCaptions();
     renderJaOptions();
     setStatus(S.cues.length ? 'Stopped listening. ' + nLines(S.cues.length) + '.' : 'Stopped listening.');
+    setYtCaptions();
     scheduleSave(true);
+    tick(true);
+  }
+
+  // The AI model on this device: the sound in pieces that end at a pause.
+  async function startWhisperLive(L) {
+    L.engine = 'whisper';
+    await devReady;
+    if (S.live !== L) return;
+    const w = getAsrWorker();
+    if (!w) { setStatus('This browser can\'t run the speech model.'); stopLive(); return; }
+    const model = currentModel();
+    settings.model = model.key; saveSettings();
+    try {
+      const ctx = L.ctx;
+      const source = L.mode === 'tab' ? ctx.createMediaStreamSource(new MediaStream([L.track])) : elementAudio().src;
+      await ctx.resume();
+      if (!ctx._pcmReady) { await ctx.audioWorklet.addModule('captions-capture.js?v=' + V); ctx._pcmReady = true; }
+      if (S.live !== L) return;
+      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      const mute = ctx.createGain(); mute.gain.value = 0;
+      source.connect(node); node.connect(mute); mute.connect(ctx.destination);
+      Object.assign(L, { source, node, mute, model, cur: null, pending: 0, loud: 0.02, loaded: false });
+      node.port.onmessage = (e) => onLiveBlock(L, e.data);
+    } catch (e) {
+      toast('Listening could not start here.');
+      stopLive();
+      return;
+    }
+    if (!S.origin || /^live:/.test(S.origin)) S.origin = 'live:' + model.key;
+    setBadge('AI · live');
+    setStatus(liveStatus(L));
+  }
+
+  // Chrome's speech recognition, fed with the sound track. It restarts itself when Chrome ends a session,
+  // and hands over to the AI model on this device when it can't work here.
+  async function startChromeLive(L) {
+    L.engine = 'chrome';
+    Object.assign(L, { restarts: [], lastWords: performance.now(), netErrors: 0, gotWords: false, noStart: 0, front: 0, waitPlay: false, carry: null });
+    L.watch = setInterval(() => chromeWatch(L), 1000);
+    chromeRun(L);
+    if (!S.origin || /^live:/.test(S.origin)) S.origin = 'live:chrome';
+    setBadge('Chrome · live');
+    setStatus(liveStatus(L));
+  }
+  function chromeRun(L) {
+    if (S.live !== L || L.engine !== 'chrome' || L.rec) return;
+    L.waitPlay = false;
+    let rec;
+    try {
+      rec = new SpeechRec();
+      rec.lang = 'ja-JP'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    } catch (e) { toWhisper(L, 'start'); return; }
+    Object.assign(L, { rec, res: [], started: false, runAt: performance.now(), fatal: null });
+    rec.onstart = rec.onaudiostart = () => { if (L.rec === rec) { L.started = true; L.noStart = 0; } };
+    rec.onresult = (ev) => chromeResult(L, rec, ev);
+    rec.onerror = (ev) => chromeError(L, rec, ev);
+    rec.onend = () => chromeEnd(L, rec);
+    try { rec.start(L.track); } catch (e) { L.rec = null; toWhisper(L, 'start'); }
+  }
+  // "今日は 天気が いい" -> "今日は天気がいい": Chrome may put spaces between Japanese words.
+  const cleanSpeech = (t) => String(t || '').replace(/([^\x00-\x7f])\s+(?=[^\x00-\x7f])/g, '$1').replace(/\s+/g, ' ').trim();
+  function chromeResult(L, rec, ev) {
+    if (S.live !== L || L.rec !== rec) return;
+    const t = P.time();
+    L.started = true; L.lastWords = performance.now(); L.netErrors = 0;
+    let interim = '';
+    const idx = [];
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      let info = L.res[i];
+      if (!info) {
+        info = L.res[i] = { t0: t, shown: '', full: '', t1: null, final: false, pre: '' };
+        // Chrome ended the last session in the middle of a sentence: its last words begin this one.
+        if (L.carry) { info.pre = L.carry.text; info.t0 = L.carry.from; L.carry = null; }
+      }
+      if (info.final) continue;
+      const full = info.pre + cleanSpeech(r && r[0] && r[0].transcript);
+      let text = full;
+      if (info.shown) {
+        // The start of this was already shown (Chrome was slow to finish it): only the words after it are new.
+        if (!full.startsWith(info.shown)) { if (r.isFinal) info.final = true; continue; }
+        text = full.slice(info.shown.length).trim();
+        if (text && info.t1 == null) info.t1 = t;
+      }
+      info.full = full;
+      const from = info.shown ? info.t1 : info.t0;
+      if (r.isFinal) { info.final = true; if (text) commitLive(L, text, from, t); }
+      else if (text) { interim += text; idx.push(i); }
+    }
+    L.interimIdx = idx;
+    if (interim !== L.interim) { L.interim = interim; L.interimAt = performance.now(); drawCap(); }
+  }
+  // A finished line: its words began a little before Chrome first showed them, and ended a little before now.
+  function commitLive(L, text, t0, t) {
+    L.gotWords = true;
+    // Only punctuation (the end of the last sentence): it belongs to that line.
+    if (!/[^\s　。、，,.！？!?「」『』…〜]/.test(text)) {
+      const prev = L.last && S.cues.find((c) => c.id === L.last.ids[L.last.ids.length - 1]);
+      if (prev && !/[。！？!?]$/.test(prev.ja)) { prev.ja += text.trim(); prev._segs = null; cuesChanged(); }
+      return;
+    }
+    const rate = P.rate() || 1;
+    const speak = Math.max(0.8, text.length * 0.11) * rate;      // about 9 characters a second
+    let e = Math.max(0, t - 0.4 * rate);
+    let s = Math.min(t0 - 0.6 * rate, e - speak);
+    if (e - s > 20) s = e - speak;                                 // the video jumped while it was being said
+    s = Math.max(0, s);
+    if (e < s + 0.5) e = s + 0.5;
+    // The same words again after going back in the video: keep the line that is already there.
+    if (coveredRatio(s, e) > 0.6 && (t < L.front - 2 || heardBefore(s, e, text))) return;
+    L.front = Math.max(L.front, t);
+    const top = cueSeq;
+    addSegments([{ s, e, text }]);
+    const ids = S.cues.filter((c) => c.id > top).map((c) => c.id);
+    if (ids.length) L.last = { ids, at: P.time() };
+    if (S.live === L) setStatus('Listening… ' + nLines(S.cues.length) + ' so far.');
+    tick(true);
+    scheduleSave();
+  }
+  function heardBefore(s, e, text) {
+    const norm = (x) => String(x).replace(/[\s　。、，,.！？!?「」『』…〜ー]/g, '');
+    const k = norm(text);
+    if (!k) return true;
+    let near = '';
+    for (const c of S.cues) { if (c.e < s - 4) continue; if (c.s > e + 4) break; near += norm(c.ja); }
+    return near.includes(k) || (k.length >= 6 && near.includes(k.slice(0, Math.ceil(k.length * 0.6))));
+  }
+  function interimStart(L) {
+    const first = L.res && L.res[(L.interimIdx || [])[0]];
+    const from = first ? (first.shown ? first.t1 : first.t0) : null;
+    return from == null ? P.time() : from;
+  }
+  function commitInterim(L) {
+    commitCarry(L);
+    const text = L.interim;
+    if (!text) return;
+    const from = interimStart(L);
+    for (const i of L.interimIdx || []) { const info = L.res[i]; if (info) { info.shown = info.full; info.t1 = null; } }
+    L.interim = ''; L.interimIdx = [];
+    commitLive(L, text, from, P.time());
+    drawCap();
+  }
+  function commitCarry(L) {
+    const c = L.carry;
+    if (!c) return;
+    L.carry = null;
+    commitLive(L, c.text, c.from, P.time());
+    drawCap();
+  }
+  function chromeError(L, rec, ev) {
+    if (S.live !== L || L.rec !== rec) return;
+    const err = (ev && ev.error) || 'unknown';
+    if (err === 'no-speech' || err === 'aborted') return;           // the session ends and starts again
+    if (err === 'network' && L.gotWords && ++L.netErrors <= 3) return;   // a short break in the connection
+    L.fatal = err;
+  }
+  function chromeEnd(L, rec) {
+    if (L.rec !== rec) return;
+    L.rec = null;
+    if (S.live !== L || L.engine !== 'chrome') return;
+    if (L.interim) {
+      // Unfinished words: while the video plays they begin the next session's first line (see chromeResult).
+      if (P.paused() || L.fatal) commitInterim(L);
+      else { const text = L.interim, from = interimStart(L); L.interim = ''; L.interimIdx = []; L.carry = { text, from, at: performance.now() }; }
+    }
+    if (L.fatal) { toWhisper(L, L.fatal); return; }
+    if (!L.started && ++L.noStart >= 3) { toWhisper(L, 'no-start'); return; }
+    // While the video is paused, start again only when it plays (see tick).
+    if (P.paused()) { L.waitPlay = true; return; }
+    const now = performance.now();
+    L.restarts = L.restarts.filter((x) => now - x < 20000);
+    L.restarts.push(now);
+    if (L.restarts.length >= 8 && now - L.lastWords > 20000) { toWhisper(L, 'restarts'); return; }
+    setTimeout(() => chromeRun(L), L.restarts.length > 3 ? 400 : 20);
+  }
+  function chromeWatch(L) {
+    if (S.live !== L || L.engine !== 'chrome') return;
+    const now = performance.now(), playing = !P.paused();
+    // Known quirks of Chrome's recognition: it sometimes doesn't start, and sometimes never sends a line's
+    // last words.
+    if (L.waitPlay) { if (playing) resumeChrome(L); return; }
+    if (L.rec && !L.started && now - L.runAt > 6000) { try { L.rec.abort(); } catch (e) { /* ignore */ } return; }
+    if (L.interim && playing && now - L.interimAt > 2000) commitInterim(L);
+    if (L.carry && (now - L.carry.at > 2500 || !playing)) commitCarry(L);
+  }
+  function resumeChrome(L) { if (L.waitPlay && !L.rec && L.engine === 'chrome') chromeRun(L); }
+  function stopChrome(L, keepWords) {
+    clearInterval(L.watch); L.watch = null;
+    if (keepWords) commitInterim(L);
+    L.interim = ''; L.interimIdx = []; L.waitPlay = false; L.carry = null;
+    const rec = L.rec;
+    L.rec = null;
+    if (rec) {
+      rec.onresult = rec.onerror = rec.onend = rec.onstart = rec.onaudiostart = null;
+      try { rec.abort(); } catch (e) { /* ignore */ }
+    }
+  }
+  async function toWhisper(L, why) {
+    if (S.live !== L || L.engine !== 'chrome') return;
+    stopChrome(L, true);
+    L.engine = null;
+    const name = speechName().replace(/^./, (c) => c.toUpperCase());
+    toast(L.gotWords ? name + ' stopped working, so the AI model on this device is listening now.'
+      : name + ' isn\'t available here, so the AI model on this device is listening instead.');
+    await startWhisperLive(L);
+    if (S.live === L) { renderJaOptions(); drawCap(); }
   }
   function onLiveBlock(L, pcm) {
     if (S.live !== L || L.sess !== S.sess) return;
@@ -826,52 +1103,25 @@
   }
 
   /* ---------- YouTube's own captions ---------- */
-  async function tryYouTubeCaptions(quiet) {
-    const src = S.src;
-    if (!src || src.kind !== 'yt') return false;
-    const sess = S.sess;
-    const btn = $('#yt-own');
-    btn.disabled = true;
-    if (!quiet) setStatus('Asking YouTube for this video\'s Japanese captions…');
-    const tries = ['lang=ja&fmt=json3', 'lang=ja&kind=asr&fmt=json3', 'lang=ja-JP&fmt=json3'];
-    let got = null;
-    for (const q of tries) {
-      try {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 8000);
-        const r = await fetch('https://www.youtube.com/api/timedtext?v=' + encodeURIComponent(src.ytId) + '&' + q, { credentials: 'omit', signal: ctl.signal });
-        clearTimeout(timer);
-        if (!r.ok) continue;
-        const text = await r.text();
-        if (!text.trim()) continue;
-        const cues = parseJson3(JSON.parse(text));
-        if (cues.length) { got = { cues, asr: /asr/.test(q) }; break; }
-      } catch (e) { /* blocked or empty: try the next */ }
-    }
-    if (sess !== S.sess) return false;
-    btn.disabled = false;
-    if (got) {
-      setCues(got.cues, got.asr ? 'youtube-asr' : 'youtube');
-      setBadge(got.asr ? 'YouTube auto captions' : 'YouTube captions');
-      setStatus('Loaded ' + nLines(S.cues.length) + ' from the video\'s own ' + (got.asr ? 'automatic ' : '') + 'Japanese captions.');
-      return true;
-    }
-    if (!quiet) { setStatus('YouTube didn\'t share this video\'s captions with this page (it often blocks this). Paste the transcript instead, or use the other options.'); }
-    $('#yt-own-note').textContent = 'YouTube didn\'t share captions for this video with this page. Pasting the transcript works for any video that has captions.';
-    return false;
+  // YouTube doesn't let other pages read a video's captions or sound, but its player can draw its own
+  // Japanese captions. They are on while this page has no captions to show (on a phone that is often all
+  // there is), and off once it has some or is listening, so the two don't cover each other.
+  function ytCcLoaded() {
+    try { const o = P.yt.getOptions && P.yt.getOptions(); return !!(o && o.indexOf('captions') >= 0); } catch (e) { return false; }
   }
-  function parseJson3(j) {
-    const out = [];
-    for (const ev of (j && j.events) || []) {
-      if (!ev.segs) continue;
-      const text = ev.segs.map((s) => s.utf8 || '').join('').replace(/\s*\n\s*/g, ' ').trim();
-      if (!text) continue;
-      const s = (ev.tStartMs || 0) / 1000, e = s + (ev.dDurationMs || 2000) / 1000;
-      out.push({ s, e, text });
-    }
-    out.sort((a, b) => a.s - b.s);
-    for (let i = 0; i < out.length - 1; i++) if (out[i].e > out[i + 1].s) out[i].e = Math.max(out[i].s + 0.3, out[i + 1].s);
-    return out;
+  function setYtCaptions() {
+    if (P.kind !== 'yt' || !P.yt || !P.ytReady) return;
+    const want = !S.cues.length && !S.live;
+    if (P.ytCc === want) return;
+    P.ytCc = want;
+    try {
+      if (want) P.yt.loadModule('captions');
+      else if (ytCcLoaded()) P.yt.unloadModule('captions');
+    } catch (e) { /* this player doesn't offer it */ }
+  }
+  // The player loads its captions again for each video (cc_load_policy): keep them off while this page shows its own.
+  function onYtApiChange() {
+    if (P.ytCc === false && ytCcLoaded()) { try { P.yt.unloadModule('captions'); } catch (e) { /* ignore */ } }
   }
 
   /* ---------- subtitle files and pasted transcripts ---------- */
@@ -1021,6 +1271,23 @@
     const hold = next ? Math.min(1.2, Math.max(0, next.s - cue.e)) : 1.2;
     return t <= cue.e + hold ? at : -1;
   }
+  // While listening, a line arrives just after its words were said, when the video is already past them.
+  // So, like Chrome's Live Caption, it shows from the moment it arrives, for as long as it takes to read,
+  // and the last one stays a little longer if nothing new is said. Going back shows lines at their own times.
+  function liveIndex(t) {
+    const L = S.live, last = L && L.last;
+    if (!last || t < last.at - 1) return null;
+    const rate = P.rate() || 1;
+    let end = last.at, found = null;
+    for (const id of last.ids) {
+      const i = S.cues.findIndex((c) => c.id === id);
+      if (i < 0) continue;
+      found = i;
+      end += Math.max(1.8, S.cues[i].ja.length * 0.16) * rate;
+      if (t < end) return i;
+    }
+    return found != null && t < end + 6 * rate ? found : null;
+  }
 
   let cuesTimer = null;
   function cuesChanged(now) {
@@ -1034,6 +1301,7 @@
       if (S.cues.length && settings.furi) ensureFurigana();
       kickTranslations();
       syncTextTrack();
+      setYtCaptions();
     };
     if (now) { clearTimeout(cuesTimer); run(); }
     else if (!cuesTimer) cuesTimer = setTimeout(run, 120);
@@ -1131,17 +1399,18 @@
     $('#pos-btn').textContent = settings.pos === 'over' ? 'Under video' : 'On video';
     $('#pos-btn').hidden = fs;
     stage.style.setProperty('--cap-size', String(settings.size));
-    stage.style.setProperty('--cap-lines', String((settings.showJa ? 1 : 0) + settings.langs.length));
+    stage.style.setProperty('--cap-lines', String((settings.showJa ? (S.live ? 2 : 1) : 0) + settings.langs.length));
     $('#furi-btn').setAttribute('aria-pressed', String(!!settings.furi));
     $('#ja-btn').setAttribute('aria-pressed', String(!!settings.showJa));
     $('#fs-btn').textContent = fs ? 'Exit full screen' : 'Full screen';
   }
-  // One translated line; while a language is still being worked on its missing lines show "…", otherwise nothing.
+  // One translated line; while a language is still being worked on (or new lines keep coming while listening)
+  // its missing lines show "…", otherwise nothing.
   function trLine(cls, cue, lang, withTag) {
     const L = LANG[lang] || {};
     const t = cue.tr && cue.tr[lang];
     const st = TR[lang];
-    const busy = st && (st.state === 'working' || st.state === 'loading') && !st.failed.has(cue.id);
+    const busy = st && !st.failed.has(cue.id) && (st.state === 'working' || st.state === 'loading' || (!!S.live && /^(idle|done)$/.test(st.state)));
     if (!t && !busy) return null;
     const p = el('p', { class: cls + (t ? '' : ' pending'), lang, dir: L.rtl ? 'rtl' : null });
     if (withTag) p.appendChild(el('b', { class: 'tag', lang: 'und' }, tagOf(lang)));
@@ -1151,12 +1420,15 @@
   function drawCap() {
     const cap = $('#cap');
     const cue = S.cues[S.active];
+    const heard = settings.showJa && S.live ? (S.live.carry ? S.live.carry.text : '') + S.live.interim : '';   // the words being said now, before the line is finished
     cap.textContent = '';
-    cap.classList.toggle('blank', !cue);
-    if (!cue) return;
-    if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, cue); cap.appendChild(p); }
-    const many = settings.langs.length > 1;
-    for (const lang of settings.langs) { const p = trLine('cap-tr', cue, lang, many); if (p) cap.appendChild(p); }
+    cap.classList.toggle('blank', !cue && !heard);
+    if (cue) {
+      if (settings.showJa) { const p = el('p', { class: 'cap-ja', lang: 'ja' }); fillJa(p, cue); cap.appendChild(p); }
+      const many = settings.langs.length > 1;
+      for (const lang of settings.langs) { const p = trLine('cap-tr', cue, lang, many); if (p) cap.appendChild(p); }
+    }
+    if (heard) cap.appendChild(el('p', { class: 'cap-heard', lang: 'ja' }, heard.length > 40 ? '…' + heard.slice(-40) : heard));
   }
 
   // The transcript list: one row per line, reused between redraws.
@@ -1226,7 +1498,9 @@
     if (!P.kind) return;
     const t = P.time();
     if (S.playUntil != null && t >= S.playUntil) { S.playUntil = null; P.pause(); }
-    const i = findCue(t);
+    if (S.live && S.live.waitPlay && !P.paused()) resumeChrome(S.live);
+    const live = S.live ? liveIndex(t) : null;
+    const i = live != null ? live : findCue(t);
     if (i !== S.active || force) {
       S.active = i;
       drawCap();
@@ -1338,13 +1612,52 @@
     for (const cue of S.cues) redrawCue(cue);
   }
 
-  // Chrome's translator: private and fast, but downloading a language needs a tap.
+  // Chrome's translator can only start downloading a language during a click or a tap. So each click that
+  // leads to captions (opening a video, starting to listen, adding subtitles, choosing a language, and any
+  // click once a video is open) gets the chosen languages ready right then, and the translations start by
+  // themselves as soon as there are lines.
+  const builtinPre = new Map();     // lang -> Promise<Translator|null>
+  function primeTranslators(langs) {
+    if (!hasBuiltin() || settings.engine === 'online' || settings.engine === 'local') return;
+    if (navigator.userActivation && !navigator.userActivation.isActive) return;
+    for (const lang of langs || settings.langs) {
+      if (builtinPre.has(lang) || !LANG[lang]) continue;
+      let p;
+      try {
+        p = self.Translator.create({
+          sourceLanguage: 'ja', targetLanguage: lang,
+          monitor(m) {
+            m.addEventListener('downloadprogress', (e) => {
+              const st = TR[lang];
+              if (st && /^(loading|click|idle)$/.test(st.state)) { st.state = 'loading'; st.msg = 'Downloading Chrome\'s translator: ' + Math.round((e.loaded || 0) * 100) + '%'; renderTrStatusSoon(); }
+            });
+          }
+        });
+      } catch (e) { continue; }
+      builtinPre.set(lang, Promise.resolve(p).then((tr) => {
+        const st = TR[lang];
+        if (st && st.state === 'click') { st.state = 'idle'; st.msg = ''; runLang(lang); }
+        return tr;
+      }, (e) => {
+        if (!e || e.name !== 'NotSupportedError') builtinPre.delete(lang);   // try again at the next click
+        return null;
+      }));
+    }
+  }
+
+  // Chrome's translator: private and fast.
   async function loopBuiltin(lang, st, sess, fromClick) {
     st.want = settings.engine;
+    if (!st.translator && builtinPre.has(lang)) {
+      st.state = 'loading'; st.msg = st.msg || 'Getting Chrome\'s translator ready…';
+      renderTrStatus();
+      st.translator = await builtinPre.get(lang);
+      if (!active(lang, st, sess, 'builtin')) return;
+    }
     if (!st.translator) {
       const av = await builtinAvailability(lang);
       const act = navigator.userActivation ? navigator.userActivation.isActive : !!fromClick;
-      if (av !== 'available' && !act) { st.state = 'click'; st.msg = 'Chrome needs to download its ' + LANG[lang].e + ' translator. Press Start.'; return; }
+      if (av !== 'available' && !act) { st.state = 'click'; st.msg = 'Chrome can only download its ' + LANG[lang].e + ' translator after a click: press Start, or click anywhere on this page.'; return; }
       st.state = 'loading'; st.msg = av === 'available' ? '' : 'Downloading Chrome\'s translator…';
       renderTrStatus();
       try {
@@ -1352,8 +1665,9 @@
           sourceLanguage: 'ja', targetLanguage: lang,
           monitor(m) { m.addEventListener('downloadprogress', (e) => { st.msg = 'Downloading Chrome\'s translator: ' + Math.round((e.loaded || 0) * 100) + '%'; renderTrStatusSoon(); }); }
         });
+        builtinPre.set(lang, Promise.resolve(st.translator));
       } catch (e) {
-        if (e && e.name === 'NotAllowedError') { st.state = 'click'; st.msg = 'Press Start to download Chrome\'s translator.'; return; }
+        if (e && e.name === 'NotAllowedError') { st.state = 'click'; st.msg = 'Chrome can only download its ' + LANG[lang].e + ' translator after a click: press Start, or click anywhere on this page.'; return; }
         st.engine = 'online';
         if (settings.engine === 'auto') return loopOnline(lang, st, sess);
         st.state = 'error'; st.msg = 'Chrome\'s translator could not start here.'; return;
@@ -1495,7 +1809,7 @@
       const acts = el('span', { class: 'tr-acts' });
       if (st.state === 'click') {
         const b = el('button', { class: 'btn btn-small btn-primary', type: 'button' }, 'Start');
-        b.addEventListener('click', () => { st.state = 'idle'; runLang(lang, true); });
+        b.addEventListener('click', () => { st.state = 'idle'; st.msg = ''; runLang(lang, true); });
         acts.appendChild(b);
       } else if ((st.state === 'error' || st.state === 'quota') && total) {
         const b = el('button', { class: 'btn btn-small', type: 'button' }, 'Retry');
@@ -1518,6 +1832,7 @@
   }
 
   function toggleLang(lang, on) {
+    if (on) primeTranslators([lang]);
     const i = settings.langs.indexOf(lang);
     if (on && i < 0) settings.langs.push(lang);
     if (!on && i >= 0) { settings.langs.splice(i, 1); if (TR[lang]) TR[lang].stop = true; }
@@ -1624,6 +1939,7 @@
   }
   function originLabel(o) {
     if (!o) return '';
+    if (o === 'live:chrome') return 'Chrome speech';
     if (/^ai:|^live:/.test(o)) { const m = asrModels().find((x) => o.endsWith(':' + x.key)); return 'AI' + (m ? ' · ' + m.name.split(': ')[1] : ''); }
     return { youtube: 'YouTube captions', 'youtube-asr': 'YouTube auto captions', file: 'Subtitle file', paste: 'Pasted transcript' }[o] || '';
   }
@@ -1757,8 +2073,9 @@
     $('#ai-start').addEventListener('click', () => startAsr());
     $('#ai-model').addEventListener('change', () => { settings.model = $('#ai-model').value; saveSettings(); renderModelSelect(); });
     $('#ja-stop').addEventListener('click', () => { if (S.asr) stopAsr(false); });
-    $('#yt-own').addEventListener('click', () => tryYouTubeCaptions(false));
     $('#live-start').addEventListener('click', startLive);
+    $('#live-private').addEventListener('change', (e) => { settings.livePrivate = e.target.checked; saveSettings(); renderJaOptions(); });
+    $('#copy-link').addEventListener('click', () => copyText(location.href, DEV.mobile ? 'Link copied. Open it on a computer in Chrome or Edge.' : 'Link copied. Open it in Chrome or Edge.'));
     $('#live-stop').addEventListener('click', stopLive);
 
     $('#prev-line').addEventListener('click', () => stepLine(-1));
@@ -1837,6 +2154,15 @@
       else if (k === 'Escape' && $('#stage').classList.contains('pseudo-fs')) toggleFullscreen();
     });
 
+    // Clicks, taps and keys get Chrome's translators ready (see primeTranslators), and restart the ones that were
+    // waiting for a click.
+    const onGesture = (e) => {
+      if (!S.src && !(e.target && e.target.closest && e.target.closest('.source'))) return;
+      primeTranslators();
+      for (const lang of settings.langs) { const st = TR[lang]; if (st && st.state === 'click' && !st.running) { st.state = 'idle'; st.msg = ''; runLang(lang, true); } }
+    };
+    ['pointerdown', 'pointerup', 'keydown'].forEach((ev) => document.addEventListener(ev, onGesture, true));
+
     // Drag a file anywhere onto the page.
     let dragDepth = 0;
     const veil = $('#drop-veil');
@@ -1879,5 +2205,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
   // For automated checks.
-  window.__cap = { S, P, settings, TR, parseSubs, parseYouTube, splitText, addSegments, setCues, buildExport, findCue, openFile, openLink, startAsr, startLive, stopLive, renderJaOptions, toggleLang, runLang, DEV, asrModels };
+  window.__cap = { S, P, settings, TR, parseSubs, parseYouTube, splitText, addSegments, setCues, buildExport, findCue, liveIndex, openFile, openLink, startAsr, startLive, stopLive, renderJaOptions, toggleLang, runLang, DEV, asrModels, chromeSpeechOk, chromeSpeechPossible, builtinPre, primeTranslators, cleanSpeech, setYtCaptions };
 })();

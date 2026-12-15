@@ -48,6 +48,9 @@ html.no-scroll, html.no-scroll body { overflow: hidden; }
 .cap-tr[lang="zh-Hant"], .cap-tr[lang="zh"], .cap-tr[lang="yue"], .cap-tr[lang="ko"] { font-family: var(--font-jp), system-ui, sans-serif; }
 .cap-tr.pending { color: var(--screen-muted); }
 .cap-tr.pending:empty { display: none; }
+/* While listening: the words being said now, before Chrome finishes the line. */
+.cap .cap-heard { font: 500 calc(1rem * var(--cap-size))/1.5 var(--font-jp); color: var(--screen-muted); margin-top: 2px; }
+.cap .cap-heard::after { content: "…"; }
 
 /* On the video: the lines sit near the bottom of the picture, above the player's own controls. */
 .stage.over .cap {
@@ -168,4 +171,5 @@ html.no-scroll, html.no-scroll body { overflow: hidden; }
   .stage.over .cap { left: 2%; right: 2%; bottom: max(44px, 8%); }
   .cap-ja { font-size: calc(1.1875rem * var(--cap-size)); }
   .cap-tr { font-size: calc(0.9375rem * var(--cap-size)); }
+  .cap .cap-heard { font-size: calc(0.875rem * var(--cap-size)); }
 }

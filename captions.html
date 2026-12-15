@@ -19,7 +19,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="styles.css?v=20261215a">
-<link rel="stylesheet" href="captions.css?v=20261215a">
+<link rel="stylesheet" href="captions.css?v=20261215b">
 <script>
   try { var t = localStorage.getItem('kikitori.theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
 </script>
@@ -119,18 +119,23 @@
           </div>
           <p class="opt-note" id="ai-note"></p>
         </div>
-        <div class="opt" id="opt-yt" hidden>
-          <div class="opt-row">
-            <button class="btn" id="yt-own" type="button">Use the video's own Japanese captions</button>
-          </div>
-          <p class="opt-note" id="yt-own-note">Works when YouTube lets this page read them; many videos don't.</p>
-        </div>
         <div class="opt" id="opt-live" hidden>
           <div class="opt-row">
-            <button class="btn" id="live-start" type="button">Caption it as it plays</button>
+            <button class="btn" id="live-start" type="button">Start live captions</button>
             <button class="btn" id="live-stop" type="button" hidden>Stop listening</button>
           </div>
           <p class="opt-note" id="live-note"></p>
+          <label class="switch" for="live-private" id="live-private-row" hidden>
+            <input type="checkbox" id="live-private">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Keep the sound on this device (the AI model listens instead: private, but a few seconds behind)</span>
+          </label>
+        </div>
+        <div class="opt" id="opt-device" hidden>
+          <p class="opt-note" id="device-note"></p>
+          <div class="opt-row">
+            <button class="btn btn-small" id="copy-link" type="button">Copy the link</button>
+          </div>
         </div>
         <div class="opt">
           <div class="opt-row">
@@ -227,14 +232,14 @@
 
 <footer class="foot">
   <div class="wrap">
-    <p>Japanese captions are made in your browser by the speech model you pick: <a href="https://github.com/openai/whisper" target="_blank" rel="noopener">Whisper</a> (OpenAI, MIT) or <a href="https://huggingface.co/kotoba-tech/kotoba-whisper-v2.2" target="_blank" rel="noopener">Kotoba-Whisper</a> (Kotoba Technologies, Apache 2.0), run with <a href="https://github.com/huggingface/transformers.js" target="_blank" rel="noopener">Transformers.js</a> (Apache 2.0) and ONNX Runtime Web (MIT). Models download once from Hugging Face and then stay in this browser. Translation uses the translator built into Chrome when there is one, the free <a href="https://mymemory.translated.net/" target="_blank" rel="noopener">MyMemory</a> service (only when you choose it, or when Automatic has nothing on the device; it receives the caption text), or models on this device: OPUS-MT (Helsinki-NLP, CC BY 4.0) for English and NLLB-200 (Meta, CC BY-NC 4.0) for the rest.</p>
-    <p>Captions and translations made by AI can be wrong, so check anything important. YouTube videos play in the YouTube player, so the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> and the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a> apply. Your files, captions and translations stay in this browser. Furigana: kuromoji.js (Apache 2.0) with the IPA dictionary.</p>
+    <p>Japanese captions are made in your browser by the speech model you pick: <a href="https://github.com/openai/whisper" target="_blank" rel="noopener">Whisper</a> (OpenAI, MIT) or <a href="https://huggingface.co/kotoba-tech/kotoba-whisper-v2.2" target="_blank" rel="noopener">Kotoba-Whisper</a> (Kotoba Technologies, Apache 2.0), run with <a href="https://github.com/huggingface/transformers.js" target="_blank" rel="noopener">Transformers.js</a> (Apache 2.0) and ONNX Runtime Web (MIT). Models download once from Hugging Face and then stay in this browser. Live captions in Chrome or Edge use the browser's own speech recognition (the Web Speech API), which sends the video's sound to the browser maker's speech service (Google for Chrome) while you listen, unless you switch on "Keep the sound on this device". Translation uses the translator built into Chrome when there is one, the free <a href="https://mymemory.translated.net/" target="_blank" rel="noopener">MyMemory</a> service (only when you choose it, or when Automatic has nothing on the device; it receives the caption text), or models on this device: OPUS-MT (Helsinki-NLP, CC BY 4.0) for English and NLLB-200 (Meta, CC BY-NC 4.0) for the rest.</p>
+    <p>Captions and translations made by AI can be wrong, so check anything important. YouTube videos play in the YouTube player, so the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> and the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a> apply. Your files, captions and translations are saved only in this browser. Furigana: kuromoji.js (Apache 2.0) with the IPA dictionary.</p>
   </div>
 </footer>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="drop-veil" class="drop-veil" hidden><p>Drop a video, audio or subtitle file</p></div>
 
-<script src="captions.js?v=20261215a" defer></script>
+<script src="captions.js?v=20261215b" defer></script>
 </body>
 </html>
