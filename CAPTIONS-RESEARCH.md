@@ -7,7 +7,14 @@ downloaders, dual-subtitle language apps, Japanese immersion and sentence-mining
 shadowing trainers, and published subtitle style guides. The research was done with web searches in
 December 2026; features are as the sites describe them.
 
-Everything adopted runs in the browser, so the page still works as a plain static site with no server.
+A second round looked at 110 more: video translation and AI dubbing services, live translation
+services, browser extensions that translate videos, and the open-source projects and models behind
+them (sites 131 to 240 below). Where a project's code or model is open and can run in a browser, the
+page uses it; where it needs a server, a paid account or a GPU, the idea was rebuilt in the page's own
+code instead.
+
+Everything adopted runs in the browser, so the page still works as a plain static site with no server,
+and it does not need Claude or any account.
 
 ## What was adopted, and where it came from
 
@@ -33,13 +40,22 @@ Everything adopted runs in the browser, so the page still works as a plain stati
 | **Words in this video** with reading, meaning and JLPT level from the site's own dictionary, linked to the word search | Jiten, Migaku, Language Reactor, Yomitan, Immersion Kit, VocabSieve, FluentU |
 | **Share links** from Dropbox and Google Drive open as videos | Kapwing, VEED, Flixier ("import from Dropbox/Drive") |
 | **Keyboard shortcuts list** | Language Reactor, asbplayer, mpvacious, YouTube |
+| **Voice-over**: each line read aloud in the language you pick as the video plays, sped up a little to fit the line, with the video turned down while it speaks | HeyGen, Rask AI, ElevenLabs Dubbing, Speechify, Vozo, Dubverse, VoxSub, YouTube auto-dubbing, pyVideoTrans, VideoLingo (done with the voices already on the device, so it is free and private) |
+| **Every language at once** as a .zip of SRT files, plus one file with all languages together | Rask AI, Maestra, HappyScribe, Kapwing, VEED, Media.io |
+| **Edited lines are translated again** by themselves, while translations you typed are kept | VideoLingo, KrillinAI, Subtitle Edit, Rask AI proofreading |
+| **Glossary applied to translations as they arrive** | VideoLingo terminology, KrillinAI, Rask AI, DeepL glossaries, Smartcat |
+| **Line splitting by Netflix's Japanese rules** | VideoLingo (Netflix-standard subtitles), Netflix style guide |
 
 Already on the page before this work: Japanese speech recognition in the browser, live captions,
 translation into many languages at once, furigana, full screen with both languages, the transcript list,
 subtitle file import, pasted YouTube transcripts, and links to the word search.
 
-Not adopted: human proofreading (HappyScribe's paid 99% service), AI dubbing and lip sync (HeyGen, Rask,
-ElevenLabs), avatar videos, team workspaces, and anything that needs a server or an account.
+Not adopted: human proofreading (HappyScribe's paid 99% service), cloned voices and lip sync (HeyGen,
+Rask, ElevenLabs, Vozo), avatar videos, team workspaces, translation by large language models with the
+whole video as context (VideoLingo, KrillinAI), and anything else that needs a server, a GPU or an
+account. Paid services' own models and code are not public, so nothing was copied from them; only
+open-source code and models with licences that allow it are used, and they are listed under
+"Open models and code" below.
 
 ## The sites
 
@@ -212,3 +228,157 @@ ElevenLabs), avatar videos, team workspaces, and anything that needs a server or
 | 128 | AlternativeTo | Lists of similar tools |
 | 129 | topai.tools and Stork | AI tool directories |
 | 130 | SourceForge and Slashdot | Subtitle software listings |
+
+### Video translation and AI dubbing
+
+| # | Site | Notes |
+| --- | --- | --- |
+| 131 | HeyGen video translate | Dubbing with the speaker's cloned voice and lip sync |
+| 132 | Rask AI | Translation, dubbing, glossary, editing of the translated script |
+| 133 | ElevenLabs Dubbing Studio | Dubbing with voice cloning, editable transcript per speaker |
+| 134 | Speechify dubbing | AI voice-over in many languages |
+| 135 | Synthesia | AI avatar videos, video translation |
+| 136 | Vozo | Translation, dubbing, lip sync, subtitle burn-in |
+| 137 | Dubverse | AI dubbing, many voices per language |
+| 138 | Wavel AI | Subtitles, dubbing and voice-over |
+| 139 | Papercup | Dubbing for media companies with human checks |
+| 140 | Deepdub | Dubbing for film and TV |
+| 141 | CAMB.AI | Dubbing and live translation of sports and events |
+| 142 | Dubformer | AI dubbing for media |
+| 143 | Dubly.AI | Translation with voice cloning |
+| 144 | Perso AI | Dubbing and lip sync, script editor |
+| 145 | Luboo | Video translation and dubbing |
+| 146 | ScreenApp video translator | Upload, transcribe, translate |
+| 147 | Media.io video translator | Subtitles and dubbing, exports per language |
+| 148 | Murf AI dubbing | Voice-over and dubbing |
+| 149 | Vidnoz video translator | Free tier, dubbing |
+| 150 | Typito | Subtitles and translation in an editor |
+| 151 | MiniTool MovieMaker / video translator | Desktop editor with subtitles |
+| 152 | Wondershare Virbo | Video translation and avatars |
+| 153 | Wondershare Filmora AI translation | Subtitles and voice translation in the editor |
+| 154 | Colossyan | Avatar videos, translation |
+| 155 | Winxvideo AI | Desktop video tools with subtitles |
+| 156 | Pollo AI video translator | Online dubbing |
+| 157 | Geekflare video translator | Online subtitles and dubbing |
+| 158 | Kapwing translate | Subtitles in many languages, dubbing, burn-in |
+| 159 | VEED translate | Subtitles in many languages, dubbing |
+| 160 | Descript | Edit video by editing text, translation, AI voices |
+| 161 | Maestra | Subtitles, translation, voice-over |
+| 162 | Happy Scribe translation | Subtitle translation with glossary |
+| 163 | Sonix | Transcription and translation |
+| 164 | Rev | Transcripts, captions and foreign subtitles |
+| 165 | Trint | Transcription and translation |
+| 166 | Notta | Transcription and translation |
+| 167 | Riverside | Recording, transcripts, captions |
+| 168 | CapCut | Auto captions, translation, styles |
+| 169 | Microsoft Clipchamp | Auto captions in an editor |
+| 170 | Canva video | Captions and translation in an editor |
+| 171 | InVideo | AI video, captions, translation |
+| 172 | Flixier | Online editor, subtitles and translation |
+| 173 | Submagic | Styled captions for short videos |
+| 174 | Captions (captions.ai) | AI captions, dubbing, lip sync |
+| 175 | Simplified | Subtitles and translation |
+| 176 | Animaker | Subtitles, translation, voice-over |
+| 177 | Smartcat | Subtitle translation with glossaries and editors |
+| 178 | Matesub | Subtitle editor with machine translation |
+| 179 | Subly | Subtitles and translation for teams |
+| 180 | Amara | Volunteer and paid subtitle translation |
+| 181 | YouTube auto-dubbing and auto-translated captions | Translated audio tracks and captions on YouTube |
+| 182 | Microsoft Azure AI video translation | Cloud video translation with AI voices |
+| 183 | Google Cloud Speech-to-Text, Translation and Text-to-Speech | Cloud building blocks for dubbing |
+| 184 | Amazon Transcribe, Translate and Polly | Cloud building blocks for dubbing |
+| 185 | Brightcove | Video platform with captions and translation |
+
+### Live translation of talks and streams
+
+| # | Site | Notes |
+| --- | --- | --- |
+| 186 | Wordly | Live captions and translation for meetings |
+| 187 | Interprefy | Live interpretation and AI captions |
+| 188 | StreamTranslate | Live stream translation |
+| 189 | Maestra Live | Live captions and translation |
+| 190 | Microsoft Teams live translated captions | Captions in the language you choose |
+| 191 | Google Meet translated captions | Captions translated live |
+| 192 | Zoom translated captions | Captions translated live |
+| 193 | Chrome Live Caption and Live Translate | Captions for any sound playing in Chrome |
+| 194 | Android Live Caption | Captions for any sound on the phone |
+| 195 | Apple Live Captions | Captions for any sound on iPhone and Mac |
+
+### Browser extensions that translate videos
+
+| # | Site | Notes |
+| --- | --- | --- |
+| 196 | VoxSub | Reads translated subtitles aloud as a voice-over |
+| 197 | InterSub | Two subtitle languages on streaming sites |
+| 198 | Dualsub | Two subtitle languages on YouTube |
+| 199 | Twinread | Dual subtitles for learners |
+| 200 | Immersive Translate | Page and video subtitle translation |
+| 201 | eJOY English | Dual subtitles and word saving |
+| 202 | Mate Translate | Translates selected text and subtitles |
+| 203 | YouTube Dual Subtitles | Second subtitle line on YouTube |
+| 204 | Subtitles for Language Learning (Netflix) | Two subtitle languages |
+| 205 | Glarity, Monica, Sider, Merlin | AI summaries and transcripts of videos |
+| 206 | Eightify and NoteGPT | Video summaries from transcripts |
+
+### Open-source projects for video translation
+
+| # | Project | Notes |
+| --- | --- | --- |
+| 207 | VideoLingo | Netflix-style splitting, terminology and context-aware translation, dubbing (Apache 2.0) |
+| 208 | pyVideoTrans | Recognition, translation and dubbing on a computer (GPL 3.0) |
+| 209 | KrillinAI | Translation and dubbing with large language models |
+| 210 | SoniTranslate | Dubbing with open speech models |
+| 211 | Linly-Dubbing | Dubbing and lip sync |
+| 212 | open-dubbing | Dubbing with open models |
+| 213 | YouDub | Translates and dubs YouTube videos |
+| 214 | ViDubb | Dubbing with voice cloning |
+| 215 | Subtitle Edit | Subtitle editor with translation and checks (GPL 3.0) |
+| 216 | Aegisub | Subtitle timing and ASS styling (BSD) |
+| 217 | Subtitle Composer | Subtitle editor |
+| 218 | auto-subtitle and subsai | Whisper subtitles from the command line |
+| 219 | Buzz | Whisper transcription on a computer (MIT) |
+| 220 | whisper.cpp | Whisper in C/C++, also in the browser with WebAssembly (MIT) |
+| 221 | faster-whisper, WhisperX, stable-ts | Faster Whisper with better word timing |
+
+### Open models
+
+| # | Model | Notes |
+| --- | --- | --- |
+| 222 | Whisper (OpenAI) | Speech recognition in many languages (MIT) |
+| 223 | Kotoba-Whisper | Whisper trained on Japanese speech (ReazonSpeech), Apache 2.0 |
+| 224 | ReazonSpeech | Japanese speech corpus and models, also in sherpa-onnx |
+| 225 | whisper-large-v3-turbo (ONNX) | Faster large Whisper |
+| 226 | SenseVoice | Fast recognition for Chinese, Japanese, Korean, English |
+| 227 | Moonshine | Small speech recognition models for devices |
+| 228 | OPUS-MT (Helsinki-NLP) | Small translation models per language pair (CC BY 4.0) |
+| 229 | NLLB-200 (Meta) | Translation between 200 languages (CC BY-NC 4.0) |
+| 230 | M2M-100 and MADLAD-400 | Many-language translation models |
+| 231 | SeamlessM4T (Meta) | Speech and text translation |
+| 232 | Piper and vits-web | Fast text-to-speech voices that run in the browser (MIT) |
+| 233 | Kokoro and Kokoro.js | Small text-to-speech model, Apache 2.0 |
+| 234 | Coqui XTTS | Voice cloning text-to-speech |
+| 235 | OpenVoice | Voice cloning |
+| 236 | CosyVoice | Multilingual text-to-speech |
+| 237 | GPT-SoVITS | Voice cloning, strong for Japanese |
+| 238 | F5-TTS | Voice cloning text-to-speech |
+| 239 | kuromoji.js | Japanese word splitting and readings (Apache 2.0) |
+| 240 | Transformers.js and ONNX Runtime Web | Run these models in a browser (Apache 2.0, MIT) |
+
+## Open models and code used by the page
+
+All of these run in the visitor's browser. None of them needs a server, an account or Claude.
+
+| Used for | Model or code | Licence |
+| --- | --- | --- |
+| Japanese speech recognition | Whisper base and small, Kotoba-Whisper, through Transformers.js and ONNX Runtime Web | MIT, Apache 2.0 |
+| Translation on the device | OPUS-MT (English), NLLB-200 (other languages) | CC BY 4.0, CC BY-NC 4.0 |
+| Translation in Chrome | Chrome's built-in Translator API | Part of the browser |
+| Live captions | The browser's Web Speech API | Part of the browser |
+| Voice-over | The browser's speech synthesis voices | Part of the browser and the system |
+| Furigana, dictation scoring, word list | kuromoji.js with the IPA dictionary, WanaKana, the site's own dictionary | Apache 2.0, MIT |
+| Video with captions | The browser's canvas and MediaRecorder | Part of the browser |
+
+Looked at but not added yet: Piper voices (no Japanese voice, and about 60 MB per voice) and Kokoro.js
+(its browser version reads English only) for a voice-over that sounds the same on every device;
+ReazonSpeech through sherpa-onnx's WebAssembly build as another Japanese recogniser; and cloned voices and
+lip sync, which need a GPU server.

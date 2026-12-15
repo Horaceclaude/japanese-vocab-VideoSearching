@@ -19,7 +19,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="styles.css?v=20261215a">
-<link rel="stylesheet" href="captions.css?v=20261215c">
+<link rel="stylesheet" href="captions.css?v=20261215d">
 <script>
   try { var t = localStorage.getItem('kikitori.theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
 </script>
@@ -96,6 +96,23 @@
           <button class="chip-btn" id="size-up" type="button" aria-label="Bigger captions">A+</button>
           <button class="chip-btn" id="pos-btn" type="button" title="Show the captions on the video or under it">On video</button>
         </div>
+        <div class="tool-group">
+          <button class="chip-btn" id="speed-btn" type="button" title="Playback speed (− and + keys)">Speed 1×</button>
+          <button class="chip-btn" id="loop-btn" type="button" aria-pressed="false" title="Play this line again and again (L)">Repeat line</button>
+          <button class="chip-btn" id="pause-btn" type="button" aria-pressed="false" title="Pause at the end of every line (P)">Pause each line</button>
+          <button class="chip-btn" id="blur-btn" type="button" aria-pressed="false" title="Blur the translation until you tap it (H)">Hide translation</button>
+          <button class="chip-btn" id="style-btn" type="button" aria-expanded="false" aria-controls="style-box">Style</button>
+          <button class="chip-btn" id="keys-btn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+        </div>
+      </div>
+      <div class="style-box" id="style-box" hidden>
+        <label class="st-field">Font <select class="st-sel" id="st-font"><option value="pen">Handwriting (Klee One)</option><option value="gothic">Gothic</option><option value="mincho">Mincho (serif)</option><option value="system">This device's font</option></select></label>
+        <label class="st-field">Japanese colour <select class="st-sel" id="st-ja"><option value="white">White</option><option value="soft">Light grey</option><option value="yellow">Yellow</option><option value="cyan">Light blue</option><option value="green">Green</option><option value="pink">Pink</option></select></label>
+        <label class="st-field">Translation colour <select class="st-sel" id="st-tr"><option value="white">White</option><option value="soft">Light grey</option><option value="yellow">Yellow</option><option value="cyan">Light blue</option><option value="green">Green</option><option value="pink">Pink</option></select></label>
+        <label class="st-field">Edge <select class="st-sel" id="st-edge"><option value="box">Dark box</option><option value="outline">Outline</option><option value="shadow">Shadow</option></select></label>
+        <label class="st-field">Box darkness <input type="range" id="st-bg" min="0" max="100" step="5"> <span id="st-bg-val"></span></label>
+        <label class="st-field">On the video <select class="st-sel" id="st-place"><option value="bottom">At the bottom</option><option value="top">At the top</option></select></label>
+        <button class="chip-btn" id="st-reset" type="button">Reset</button>
       </div>
     </section>
 
@@ -183,6 +200,93 @@
         <p class="opt-note">Without it MyMemory allows about 5,000 characters a day. With a valid email it allows about 50,000. It is sent only to MyMemory, only with these requests.</p>
       </div>
       <ul class="tr-status" id="tr-status"></ul>
+      <div class="dub" id="dub-box" hidden>
+        <label class="switch" for="dub-on">
+          <input type="checkbox" id="dub-on">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span>Voice-over: read each line aloud as it plays</span>
+        </label>
+        <div class="dub-opts" id="dub-opts" hidden>
+          <div class="opt-row">
+            <label class="visually-hidden" for="dub-lang">Language to read</label>
+            <select class="select" id="dub-lang"></select>
+            <label class="visually-hidden" for="dub-voice">Voice</label>
+            <select class="select" id="dub-voice"></select>
+          </div>
+          <label class="switch" for="dub-duck">
+            <input type="checkbox" id="dub-duck" checked>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Turn the video down while it speaks</span>
+          </label>
+          <p class="opt-note" id="dub-note"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="study-card" aria-labelledby="study-h" hidden>
+      <div class="card-head">
+        <h2 id="study-h">Practice</h2>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Practice">
+        <button class="tab" role="tab" type="button" id="tab-dict" data-tab="dict" aria-controls="pane-dict" aria-selected="true">Dictation</button>
+        <button class="tab" role="tab" type="button" id="tab-shadow" data-tab="shadow" aria-controls="pane-shadow" aria-selected="false" tabindex="-1">Shadowing</button>
+        <button class="tab" role="tab" type="button" id="tab-words" data-tab="words" aria-controls="pane-words" aria-selected="false" tabindex="-1">Words</button>
+        <button class="tab" role="tab" type="button" id="tab-saved" data-tab="saved" aria-controls="pane-saved" aria-selected="false" tabindex="-1">Saved<span id="saved-count"></span></button>
+      </div>
+      <div class="pane" id="pane-dict" role="tabpanel" aria-labelledby="tab-dict">
+        <p class="opt-note">Hear a line, type what you heard, then check. The line stays hidden on the video until you check. Kana, kanji and romaji all work.</p>
+        <p class="pos" id="dict-pos"></p>
+        <div class="opt-row">
+          <button class="btn btn-small" id="dict-prev" type="button" aria-label="Previous line">‹</button>
+          <button class="btn btn-small btn-primary" id="dict-play" type="button">Play the line</button>
+          <button class="btn btn-small" id="dict-slow" type="button">Slower</button>
+          <button class="btn btn-small" id="dict-next" type="button">Next line ›</button>
+        </div>
+        <label class="visually-hidden" for="dict-input">What you heard</label>
+        <textarea class="dict-input" id="dict-input" lang="ja" rows="2" spellcheck="false" placeholder="聞こえたとおりに書いてください"></textarea>
+        <div class="opt-row">
+          <button class="btn btn-small btn-primary" id="dict-check" type="button">Check</button>
+          <button class="btn btn-small" id="dict-show" type="button">Show the line</button>
+        </div>
+        <div class="dict-result" id="dict-result" aria-live="polite"></div>
+      </div>
+      <div class="pane" id="pane-shadow" role="tabpanel" aria-labelledby="tab-shadow" hidden>
+        <p class="opt-note">Hear a line, then say it the same way, at the same speed. Your recording stays on this device.</p>
+        <p class="pos" id="shadow-pos"></p>
+        <div class="opt-row">
+          <button class="btn btn-small" id="shadow-prev" type="button" aria-label="Previous line">‹</button>
+          <button class="btn btn-small" id="shadow-play" type="button">Play the line</button>
+          <button class="btn btn-small" id="shadow-next" type="button">Next line ›</button>
+        </div>
+        <div class="opt-row">
+          <button class="btn btn-small btn-primary" id="shadow-go" type="button">Line, then record me</button>
+          <button class="btn btn-small" id="shadow-rec" type="button" aria-pressed="false">Record</button>
+          <button class="btn btn-small" id="shadow-mine" type="button" disabled>Play mine</button>
+          <button class="btn btn-small" id="shadow-both" type="button" disabled>Line, then mine</button>
+        </div>
+        <p class="opt-note" id="shadow-status" aria-live="polite"></p>
+      </div>
+      <div class="pane" id="pane-words" role="tabpanel" aria-labelledby="tab-words" hidden>
+        <div class="opt-row">
+          <button class="btn btn-small btn-primary" id="words-go" type="button">Find the words</button>
+          <label class="visually-hidden" for="words-level">JLPT level</label>
+          <select class="select" id="words-level"><option value="all">All levels</option><option value="5">N5</option><option value="4">N4</option><option value="3">N3</option><option value="2">N2</option><option value="1">N1</option><option value="0">Not on the JLPT lists</option></select>
+          <label class="visually-hidden" for="words-sort">Order</label>
+          <select class="select" id="words-sort"><option value="count">Most used first</option><option value="hard">Hardest first</option><option value="order">In video order</option></select>
+          <button class="btn btn-small" id="words-anki" type="button" disabled>Download for Anki</button>
+        </div>
+        <p class="opt-note" id="words-note"></p>
+        <ul class="words" id="words-list"></ul>
+      </div>
+      <div class="pane" id="pane-saved" role="tabpanel" aria-labelledby="tab-saved" hidden>
+        <p class="opt-note" id="saved-note"></p>
+        <div class="opt-row">
+          <button class="btn btn-small btn-primary" id="saved-anki" type="button">Download for Anki</button>
+          <button class="btn btn-small" id="saved-copy" type="button">Copy</button>
+          <button class="btn btn-small" id="saved-clear" type="button">Clear all</button>
+        </div>
+        <ul class="saved" id="saved-list"></ul>
+      </div>
     </section>
   </div>
 
@@ -196,7 +300,66 @@
             <span class="switch-track" aria-hidden="true"></span>
             <span>Follow</span>
           </label>
+          <button class="btn btn-small" id="edit-btn" type="button" aria-pressed="false" title="Change words and times (E)" disabled>Edit</button>
           <button class="btn btn-small" id="export-btn" type="button" aria-expanded="false" aria-controls="export-box" disabled>Download</button>
+        </div>
+      </div>
+      <div class="edit-bar" id="edit-bar" hidden>
+        <div class="opt-row">
+          <button class="btn btn-small" id="undo-btn" type="button" disabled>Undo</button>
+          <button class="btn btn-small" id="redo-btn" type="button" disabled>Redo</button>
+          <button class="btn btn-small" type="button" data-panel="find-box" aria-expanded="false" aria-controls="find-box">Find &amp; replace</button>
+          <button class="btn btn-small" type="button" data-panel="shift-box" aria-expanded="false" aria-controls="shift-box">Shift times</button>
+          <button class="btn btn-small" type="button" data-panel="check-box" aria-expanded="false" aria-controls="check-box">Check lines</button>
+          <button class="btn btn-small" type="button" data-panel="gloss-box" aria-expanded="false" aria-controls="gloss-box">Glossary</button>
+        </div>
+        <p class="opt-note">Tap a line to change its words or times. Enter keeps the change and goes to the next line.</p>
+        <div class="ed-panel" id="find-box" hidden>
+          <div class="opt-row">
+            <input class="text-input" id="find-text" type="search" placeholder="Find" aria-label="Find" autocomplete="off">
+            <input class="text-input" id="find-repl" type="text" placeholder="Replace with" aria-label="Replace with" autocomplete="off">
+          </div>
+          <div class="opt-row">
+            <label class="visually-hidden" for="find-in">Where</label>
+            <select class="select" id="find-in"><option value="all">Japanese and translations</option><option value="ja">Japanese only</option><option value="tr">Translations only</option></select>
+            <span class="opt-note" id="find-count" aria-live="polite"></span>
+          </div>
+          <div class="opt-row">
+            <button class="btn btn-small" id="find-next" type="button">Find next</button>
+            <button class="btn btn-small btn-primary" id="find-all" type="button">Replace all</button>
+          </div>
+        </div>
+        <div class="ed-panel" id="shift-box" hidden>
+          <div class="opt-row">
+            <label class="opt-label" for="shift-sec">Seconds</label>
+            <input class="text-input num-input" id="shift-sec" type="number" step="0.1" min="0" value="0.5" inputmode="decimal">
+            <label class="visually-hidden" for="shift-scope">Which lines</label>
+            <select class="select" id="shift-scope"><option value="all">All lines</option><option value="from">The chosen line and after</option></select>
+          </div>
+          <div class="opt-row">
+            <button class="btn btn-small" id="shift-earlier" type="button">Earlier</button>
+            <button class="btn btn-small" id="shift-later" type="button">Later</button>
+          </div>
+          <p class="opt-note">Or pause the video where the chosen line really starts, then press this: it and every line after it move to match.</p>
+          <div class="opt-row"><button class="btn btn-small" id="shift-sync" type="button">The chosen line starts here</button></div>
+        </div>
+        <div class="ed-panel" id="check-box" hidden>
+          <label class="visually-hidden" for="check-preset">Rules</label>
+          <select class="select" id="check-preset">
+            <option value="learner">For learners: 8 characters a second, 16 a line</option>
+            <option value="netflix">Netflix Japanese: 4 a second, 13 a line, 2 lines</option>
+          </select>
+          <p class="opt-note" id="check-sum" aria-live="polite"></p>
+          <div class="opt-row">
+            <button class="btn btn-small" id="check-next" type="button">Next line to fix</button>
+            <button class="btn btn-small" id="check-split" type="button">Split long lines</button>
+          </div>
+        </div>
+        <div class="ed-panel" id="gloss-box" hidden>
+          <label class="opt-label" for="gloss-text">One per line: what the captions say = what they should say</label>
+          <textarea class="gloss-text" id="gloss-text" rows="4" spellcheck="false" placeholder="たなかさん = 田中さん&#10;Tanaka san = Ms Tanaka"></textarea>
+          <p class="opt-note">Used on every new line and translation as it arrives, in every video.</p>
+          <div class="opt-row"><button class="btn btn-small" id="gloss-apply" type="button">Apply to these lines now</button></div>
         </div>
       </div>
       <div class="export" id="export-box" hidden>
@@ -206,16 +369,20 @@
         </div>
         <div class="opt-row">
           <label class="opt-label" for="export-fmt">Format</label>
-          <select class="select" id="export-fmt">
-            <option value="srt">SRT subtitles (.srt)</option>
-            <option value="vtt">WebVTT subtitles (.vtt)</option>
-            <option value="txt">Plain text with times (.txt)</option>
-          </select>
+          <select class="select" id="export-fmt"></select>
         </div>
+        <label class="switch" for="export-break" id="export-break-row">
+          <input type="checkbox" id="export-break">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span>Two lines at most, broken at a natural place</span>
+        </label>
         <div class="opt-row">
           <button class="btn btn-primary btn-small" id="export-go" type="button">Download file</button>
           <button class="btn btn-small" id="copy-all" type="button">Copy text</button>
+          <button class="btn btn-small" id="print-btn" type="button">Print or PDF</button>
+          <button class="btn btn-small" id="burn-go" type="button" hidden>Video with captions</button>
         </div>
+        <p class="opt-note" id="burn-note" hidden></p>
       </div>
       <ol class="cues" id="cues"></ol>
       <p class="empty" id="cues-empty">The captions appear here as a list. Tap a line to play it.</p>
@@ -237,9 +404,28 @@
   </div>
 </footer>
 
+<dialog class="keys" id="keys-dlg" aria-labelledby="keys-h">
+  <h2 id="keys-h">Keyboard shortcuts</h2>
+  <table class="keys-table">
+    <tr><th><kbd>Space</kbd> <kbd>K</kbd></th><td>Play or pause</td></tr>
+    <tr><th><kbd>←</kbd> <kbd>→</kbd></th><td>Previous or next line</td></tr>
+    <tr><th><kbd>R</kbd></th><td>Play this line again</td></tr>
+    <tr><th><kbd>L</kbd></th><td>Repeat this line until you press L again</td></tr>
+    <tr><th><kbd>P</kbd></th><td>Pause after each line</td></tr>
+    <tr><th><kbd>H</kbd></th><td>Hide the translation until you tap it</td></tr>
+    <tr><th><kbd>−</kbd> <kbd>+</kbd></th><td>Slower or faster</td></tr>
+    <tr><th><kbd>S</kbd></th><td>Save this line for practice</td></tr>
+    <tr><th><kbd>E</kbd></th><td>Edit the captions</td></tr>
+    <tr><th><kbd>F</kbd></th><td>Full screen</td></tr>
+    <tr><th><kbd>Ctrl</kbd> <kbd>Z</kbd></th><td>Undo an edit (<kbd>Ctrl</kbd> <kbd>Y</kbd> to redo)</td></tr>
+    <tr><th><kbd>?</kbd></th><td>This list</td></tr>
+  </table>
+  <form method="dialog"><button class="btn btn-small btn-primary" type="submit">Close</button></form>
+</dialog>
+
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="drop-veil" class="drop-veil" hidden><p>Drop a video, audio or subtitle file</p></div>
 
-<script src="captions.js?v=20261215c" defer></script>
+<script src="captions.js?v=20261215d" defer></script>
 </body>
 </html>
